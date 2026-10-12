@@ -24,8 +24,8 @@ defmodule CashCadenceWeb.MonthLive do
     previous = Ledger.month_totals(Date.shift(month, month: -1))
     coverage = Budgets.coverage(month, totals.income)
     series = Ledger.monthly_series(Date.shift(month, month: -5), month)
-    {top, rest} = month |> Ledger.expenses_by_category() |> Enum.split(6)
-    slices = category_slices(top, rest)
+    categories = Ledger.expenses_by_category(month)
+    slices = category_slices(categories, month)
     monthly_chart = monthly_chart(series)
     category_chart = category_chart(slices)
 
@@ -36,6 +36,7 @@ defmodule CashCadenceWeb.MonthLive do
       coverage: coverage,
       panel: coverage.panel,
       slices: slices,
+      category_count: length(categories),
       slice_total: totals.expense,
       recent: %{competence: month} |> Ledger.list_transactions() |> Enum.take(5),
       upcoming: upcoming(month),
@@ -48,32 +49,79 @@ defmodule CashCadenceWeb.MonthLive do
     |> push_event("chart:category-chart", category_chart)
   end
 
-  defp category_slices(top, rest) do
+  defp category_slices(categories, month) do
+    {top, rest} = Enum.split(categories, length(@category_colors))
+
     slices =
       top
-      |> Enum.with_index()
-      |> Enum.map(fn {row, index} ->
-        %{
-          name: row.name || "Sem categoria",
-          total: row.total,
-          color: Enum.at(@category_colors, index)
-        }
-      end)
+      |> Enum.zip(@category_colors)
+      |> Enum.map(fn {row, color} -> category_slice(row, color, month) end)
 
     case rest do
       [] ->
         slices
 
+      [row] ->
+        slices ++ [category_slice(row, "--chart-cat-other", month)]
+
       rest ->
         slices ++
           [
             %{
+              id: "category-other",
               name: "Outros",
               total: rest |> Enum.map(& &1.total) |> Money.sum(),
-              color: "--chart-cat-other"
+              color: "--chart-cat-other",
+              path: nil,
+              children: Enum.map(rest, &category_slice(&1, nil, month))
             }
           ]
     end
+  end
+
+  defp category_slice(row, color, month) do
+    category = row.category_id || "none"
+
+    %{
+      id: "category-#{category}",
+      name: row.name || "Sem categoria",
+      total: row.total,
+      color: color,
+      path:
+        ~p"/lancamentos?#{%{"m" => month_param(month), "kind" => "expense", "category" => category}}",
+      children: []
+    }
+  end
+
+  defp slice_class,
+    do:
+      "-mx-2 flex cursor-pointer items-center gap-2 rounded-field px-2 py-1 transition-colors hover:bg-base-300 focus-visible:bg-base-300 focus-visible:outline-none"
+
+  attr :slice, :map, required: true
+  attr :total, :any, required: true
+  attr :expandable, :boolean, default: false
+
+  defp slice_row(assigns) do
+    ~H"""
+    <span
+      :if={@slice.color}
+      class="size-2 shrink-0 rounded-full"
+      style={"background: var(#{@slice.color})"}
+    ></span>
+    <span class="truncate">{@slice.name}</span>
+    <span :if={@expandable} class="badge badge-ghost badge-xs shrink-0">
+      {length(@slice.children)}
+    </span>
+    <.icon
+      :if={@expandable}
+      name="hero-chevron-down-micro"
+      class="size-4 shrink-0 text-base-content/50 transition-transform group-open:rotate-180"
+    />
+    <span class="tabular ml-auto shrink-0 font-medium">{brl(@slice.total)}</span>
+    <span class="tabular w-10 shrink-0 text-right text-base-content/50">
+      {share(@slice.total, @total)}%
+    </span>
+    """
   end
 
   defp monthly_chart(series) do
@@ -265,12 +313,15 @@ defmodule CashCadenceWeb.MonthLive do
 
         <.card
           title="Despesas por categoria"
-          subtitle={"#{month_label(@month)} · #{length(@slices)} categorias"}
+          subtitle={"#{month_label(@month)} · #{@category_count} #{if @category_count == 1, do: "categoria", else: "categorias"} · clique para ver os lançamentos"}
         >
           <.empty_state :if={@slices == []} icon="hero-chart-pie">
             Nenhuma despesa neste mês.
           </.empty_state>
-          <div :if={@slices != []} class="flex flex-col gap-5 sm:flex-row sm:items-center">
+          <div
+            :if={@slices != []}
+            class="flex flex-col gap-5 sm:flex-row sm:items-center xl:flex-col xl:items-stretch"
+          >
             <div
               id="category-chart"
               phx-hook="Chart"
@@ -280,15 +331,28 @@ defmodule CashCadenceWeb.MonthLive do
             >
               <canvas></canvas>
             </div>
-            <ul class="min-w-0 flex-1 space-y-1.5 text-sm">
-              <li :for={slice <- @slices} class="flex items-center gap-2">
-                <span class="size-2 shrink-0 rounded-full" style={"background: var(#{slice.color})"}></span>
-                <span class="truncate">{slice.name}</span>
-                <span class="tabular ml-auto font-medium">{brl(slice.total)}</span>
-                <span class="tabular w-10 text-right text-base-content/50">{share(
-                  slice.total,
-                  @slice_total
-                )}%</span>
+            <ul id="category-breakdown" class="min-w-0 flex-1 space-y-0.5 text-sm">
+              <li :for={slice <- @slices} id={slice.id}>
+                <.link :if={slice.children == []} navigate={slice.path} class={slice_class()}>
+                  <.slice_row slice={slice} total={@slice_total} />
+                </.link>
+                <details
+                  :if={slice.children != []}
+                  id="category-other-details"
+                  phx-mounted={JS.ignore_attributes(["open"])}
+                  class="group"
+                >
+                  <summary class={[slice_class(), "list-none [&::-webkit-details-marker]:hidden"]}>
+                    <.slice_row slice={slice} total={@slice_total} expandable />
+                  </summary>
+                  <ul class="mt-0.5 mb-1 ml-3 space-y-0.5 border-l border-base-300 pl-2">
+                    <li :for={child <- slice.children} id={child.id}>
+                      <.link navigate={child.path} class={slice_class()}>
+                        <.slice_row slice={child} total={@slice_total} />
+                      </.link>
+                    </li>
+                  </ul>
+                </details>
               </li>
             </ul>
           </div>

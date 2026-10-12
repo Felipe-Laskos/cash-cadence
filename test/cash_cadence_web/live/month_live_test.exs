@@ -64,6 +64,68 @@ defmodule CashCadenceWeb.MonthLiveTest do
     end
   end
 
+  describe "category breakdown" do
+    setup :register_and_log_in_user
+
+    defp spend_in_categories(count) do
+      for index <- 1..count do
+        category = category_fixture()
+
+        transaction_fixture(%{
+          date: ~D[2026-05-10],
+          amount: "#{100 - index}.00",
+          category_id: category.id
+        })
+
+        category
+      end
+    end
+
+    defp category_path(category_id),
+      do: ~p"/lancamentos?#{%{"m" => "2026-05", "kind" => "expense", "category" => category_id}}"
+
+    test "links each category to its transactions and opens up the smaller ones", %{conn: conn} do
+      {top, rest} = 8 |> spend_in_categories() |> Enum.split(6)
+      transaction_fixture(%{date: ~D[2026-05-11], amount: "1.00"})
+
+      {:ok, view, html} = live(conn, ~p"/?m=2026-05")
+
+      assert html =~ "9 categorias"
+
+      for category <- top do
+        assert has_element?(
+                 view,
+                 "#category-breakdown > li > a[href='#{category_path(category.id)}']"
+               )
+      end
+
+      assert has_element?(view, "#category-other-details summary", "Outros")
+
+      for category <- rest do
+        assert has_element?(
+                 view,
+                 "#category-other-details a[href='#{category_path(category.id)}']",
+                 category.name
+               )
+      end
+
+      assert has_element?(
+               view,
+               "#category-other-details a[href='#{category_path("none")}']",
+               "Sem categoria"
+             )
+    end
+
+    test "shows a lone seventh category on its own line", %{conn: conn} do
+      last = 7 |> spend_in_categories() |> List.last()
+
+      {:ok, view, _html} = live(conn, ~p"/?m=2026-05")
+
+      refute has_element?(view, "#category-other-details")
+      assert has_element?(view, "#category-breakdown > li > a[href='#{category_path(last.id)}']")
+    end
+  end
+
   describe "upcoming bills" do
     setup :register_and_log_in_user
 
