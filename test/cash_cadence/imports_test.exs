@@ -284,6 +284,64 @@ defmodule CashCadence.ImportsTest do
       assert Imports.count_pending() == 2
       assert Imports.approve_high_confidence() == 0
     end
+
+    test "ignore_items ignores only pending items and closes the batch", %{
+      batch: batch,
+      items: items
+    } do
+      ids = Enum.map(items, & &1.id)
+
+      assert Enum.sort(Imports.ignore_items(ids)) == Enum.sort(ids)
+      assert Imports.count_pending() == 0
+      assert Imports.get_batch!(batch.id).status == :reviewed
+      assert Ledger.list_transactions() == []
+      assert Imports.ignore_items(ids) == []
+    end
+  end
+
+  describe "approve_items/2" do
+    setup do
+      transaction_fixture(%{date: ~D[2026-05-22], amount: "48.82", description: "Padaria"})
+      {:ok, batch} = Imports.ingest_file(fixture("nubank_conta.ofx"))
+      %{batch: batch, items: Imports.list_inbox()}
+    end
+
+    test "approves with the typed values and holds what needs a decision", %{
+      batch: batch,
+      items: [bakery, tax, income]
+    } do
+      assert Imports.needs_decision?(bakery)
+      refute Imports.needs_decision?(tax)
+
+      outcome =
+        Imports.approve_items([bakery.id, tax.id, income.id], %{
+          tax.id => %{"category_name" => "DAS", "description" => "Simples Nacional"}
+        })
+
+      assert Enum.sort(outcome.approved) == Enum.sort([tax.id, income.id])
+      assert outcome.held == [bakery.id]
+      assert outcome.failed == []
+      assert Imports.get_item!(bakery.id).status == :pending
+      assert Imports.get_batch!(batch.id).status == :pending
+
+      approved = Enum.find(Ledger.list_transactions(), &(&1.external_id == tax.external_id))
+      assert approved.description == "Simples Nacional"
+      assert approved.category.name == "DAS"
+    end
+
+    test "keeps the item and reports it when the typed values are invalid", %{
+      items: [_bakery, tax, income]
+    } do
+      outcome = Imports.approve_items([tax.id, income.id], %{tax.id => %{"amount" => "abc"}})
+
+      assert outcome.approved == [income.id]
+      assert outcome.failed == [tax.id]
+      assert Imports.get_item!(tax.id).status == :pending
+    end
+
+    test "flags a possible duplicate as needing a decision", %{items: [_bakery, tax, _income]} do
+      assert Imports.needs_decision?(%{tax | flags: ["possible_duplicate"]})
+    end
   end
 
   test "approve_high_confidence approves only confident items without flags" do
