@@ -333,7 +333,7 @@ defmodule CashCadenceWeb.TransactionLive.Index do
           id="transaction-form"
           phx-change="validate"
           phx-submit={JS.push("save") |> JS.focus(to: "#transaction_category_name")}
-          class="grid gap-2 border-b border-base-300 p-4 md:grid-cols-2 md:items-start lg:grid-cols-[9rem_10rem_1fr_1fr] xl:grid-cols-[9rem_10rem_1fr_1fr_9rem_9rem_auto]"
+          class="grid gap-2 border-b border-base-300 p-4 md:grid-cols-2 md:items-start lg:grid-cols-[9rem_10rem_1fr_1fr] xl:grid-cols-[9rem_10rem_1fr_1fr_9rem_minmax(9rem,auto)_auto]"
         >
           <.input field={@form[:date]} type="br_date" required />
           <.input field={@form[:kind]} type="select" options={@kinds} />
@@ -351,7 +351,7 @@ defmodule CashCadenceWeb.TransactionLive.Index do
             placeholder="0,00"
             value={input_amount(@form[:amount].value)}
             required
-            class="input tabular text-right"
+            class="input tabular w-full text-right"
           />
           <.input
             field={@form[:competence_month]}
@@ -359,7 +359,7 @@ defmodule CashCadenceWeb.TransactionLive.Index do
             title="Competência (só se for diferente do mês da data)"
             aria-label="Competência"
           />
-          <div class="flex gap-1">
+          <div class="fieldset mb-2 justify-items-start">
             <.button variant="primary" phx-disable-with="Salvando…">Adicionar</.button>
           </div>
         </.form>
