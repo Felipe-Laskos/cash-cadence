@@ -154,14 +154,46 @@ defmodule CashCadence.Ledger do
     do: account |> Ecto.Changeset.change(external_ref: nil) |> Repo.update()
 
   def list_transactions(filters \\ %{}) do
+    filters
+    |> transactions_matching()
+    |> order_by([t], desc: t.date, desc: t.id)
+    |> preload([:category, reimbursement_of: :category, reimbursements: ^active_transactions()])
+    |> Repo.all()
+  end
+
+  def filtered_totals(filters) do
+    row =
+      Repo.one(
+        from t in transactions_matching(filters),
+          select: %{
+            income: sum(t.amount) |> filter(t.kind == :income and is_nil(t.reimbursement_of_id)),
+            expense: sum(t.amount) |> filter(t.kind == :expense)
+          }
+      )
+
+    originals =
+      from t in transactions_matching(Map.delete(filters, :competence)),
+        where: t.kind == :expense,
+        select: t.id
+
+    reimbursed =
+      active_transactions()
+      |> filter_competence(filters[:competence])
+      |> where([r], r.kind == :income and r.reimbursement_of_id in subquery(originals))
+      |> Repo.aggregate(:sum, :amount)
+
+    %{
+      income: row.income || Money.zero(),
+      expense: Decimal.sub(row.expense || Money.zero(), reimbursed || Money.zero())
+    }
+  end
+
+  defp transactions_matching(filters) do
     active_transactions()
     |> filter_competence(filters[:competence])
     |> filter_kind(filters[:kind])
     |> filter_category(filters[:category_id])
     |> filter_search(filters[:search])
-    |> order_by([t], desc: t.date, desc: t.id)
-    |> preload([:category, reimbursement_of: :category, reimbursements: ^active_transactions()])
-    |> Repo.all()
   end
 
   def get_transaction!(id) do

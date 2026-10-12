@@ -305,9 +305,9 @@ defmodule CashCadenceWeb.MonthLive do
             phx-hook="Chart"
             phx-update="ignore"
             data-chart={Jason.encode!(@monthly_chart)}
-            class="h-64"
+            class="relative h-64 xl:h-auto xl:min-h-64 xl:flex-1"
           >
-            <canvas></canvas>
+            <canvas class="absolute inset-0"></canvas>
           </div>
         </.card>
 

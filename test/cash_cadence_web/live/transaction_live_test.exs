@@ -178,6 +178,22 @@ defmodule CashCadenceWeb.TransactionLiveTest do
     refute has_element?(view, "#filtered-totals", "receitas")
   end
 
+  test "counts a refund in the month it arrives, as the reports do", %{conn: conn} do
+    food = category_fixture()
+    dinner = transaction_fixture(%{date: ~D[2026-04-28], amount: "120.00", category_id: food.id})
+    transaction_fixture(%{date: ~D[2026-05-11], amount: "35.50", category_id: food.id})
+    refund = transaction_fixture(%{date: ~D[2026-05-02], kind: :income, amount: "20.00"})
+    {:ok, _} = Ledger.link_reimbursement(refund, dinner)
+
+    path = &~p"/lancamentos?#{%{"m" => &1, "kind" => "expense", "category" => food.id}}"
+
+    {:ok, view, _html} = live(conn, path.("2026-04"))
+    assert has_element?(view, "#filtered-totals", "120,00")
+
+    {:ok, view, _html} = live(conn, path.("2026-05"))
+    assert has_element?(view, "#filtered-totals", "15,50")
+  end
+
   test "keeps quick add inline and moves editing into a modal", %{conn: conn} do
     transaction = transaction_fixture(%{date: ~D[2026-05-13], amount: "100.00"})
 

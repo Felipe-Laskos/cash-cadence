@@ -46,18 +46,19 @@ defmodule CashCadenceWeb.TransactionLive.Index do
   end
 
   defp reload(%{assigns: %{month: month, filters: filters}} = socket) do
-    transactions =
-      Ledger.list_transactions(%{
-        competence: month,
-        kind: filters.kind,
-        category_id: category_filter(filters.category),
-        search: filters.search
-      })
+    ledger_filters = %{
+      competence: month,
+      kind: filters.kind,
+      category_id: category_filter(filters.category),
+      search: filters.search
+    }
+
+    transactions = Ledger.list_transactions(ledger_filters)
 
     socket
     |> assign(
       count: length(transactions),
-      filtered: filtered_totals(transactions, filters),
+      filtered: filtered_totals(ledger_filters, filters),
       totals: Ledger.month_totals(month),
       uncategorized: Ledger.count_uncategorized(month),
       category_options: category_options(Ledger.category_suggestions()),
@@ -66,21 +67,8 @@ defmodule CashCadenceWeb.TransactionLive.Index do
     |> stream(:days, group_by_day(transactions), reset: true)
   end
 
-  defp filtered_totals(_transactions, %{kind: nil, category: "", search: ""}), do: nil
-
-  defp filtered_totals(transactions, _filters) do
-    Enum.reduce(transactions, %{expense: Money.zero(), income: Money.zero()}, fn
-      %{kind: :expense} = transaction, acc ->
-        net = Decimal.sub(transaction.amount, reimbursed_total(transaction))
-        %{acc | expense: Decimal.add(acc.expense, net)}
-
-      %{kind: :income, reimbursement_of_id: nil, amount: amount}, acc ->
-        %{acc | income: Decimal.add(acc.income, amount)}
-
-      _other, acc ->
-        acc
-    end)
-  end
+  defp filtered_totals(_ledger_filters, %{kind: nil, category: "", search: ""}), do: nil
+  defp filtered_totals(ledger_filters, _filters), do: Ledger.filtered_totals(ledger_filters)
 
   defp group_by_day(transactions) do
     transactions
@@ -349,7 +337,9 @@ defmodule CashCadenceWeb.TransactionLive.Index do
           for={@form}
           id="transaction-form"
           phx-change="validate"
-          phx-submit={JS.push("save") |> JS.focus(to: "#transaction_category_name")}
+          phx-submit="save"
+          phx-hook=".RefocusOnSave"
+          data-refocus="#transaction_category_name"
           class="grid gap-2 border-b border-base-300 p-4 md:grid-cols-2 md:items-start lg:grid-cols-[9rem_10rem_1fr_1fr] xl:grid-cols-[9rem_10rem_1fr_1fr_9rem_minmax(9rem,auto)_auto]"
         >
           <.input field={@form[:date]} type="br_date" required />
@@ -380,6 +370,15 @@ defmodule CashCadenceWeb.TransactionLive.Index do
             <.button variant="primary" phx-disable-with="Salvando…">Adicionar</.button>
           </div>
         </.form>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".RefocusOnSave">
+          export default {
+            mounted() {
+              this.el.addEventListener("submit", () => {
+                document.querySelector(this.el.dataset.refocus)?.focus()
+              })
+            }
+          }
+        </script>
         <p :if={!@editing} class="px-4 py-2 text-xs text-base-content/50">
           Enter salva e mantém a data para o próximo · na categoria, o primeiro Enter completa com a sugestão e o seguinte salva · valores com vírgula ou ponto · o mês ao lado do valor só se a competência for outra
         </p>
@@ -561,7 +560,7 @@ defmodule CashCadenceWeb.TransactionLive.Index do
             class="mr-auto flex flex-wrap items-center gap-x-3"
           >
             <span class="font-semibold text-base-content">Nos filtros</span>
-            <span :if={Money.positive?(@filtered.expense)}>
+            <span :if={not Decimal.eq?(@filtered.expense, 0)}>
               despesas <b class="tabular text-base-content">{brl(@filtered.expense)}</b>
             </span>
             <span :if={Money.positive?(@filtered.income)}>
