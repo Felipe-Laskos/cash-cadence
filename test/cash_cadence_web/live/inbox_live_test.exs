@@ -82,6 +82,67 @@ defmodule CashCadenceWeb.InboxLiveTest do
       assert Imports.count_pending() == 1
     end
 
+    test "approves every item in view with the values typed in each card", %{
+      conn: conn,
+      items: [bakery, tax, income]
+    } do
+      {:ok, view, _html} = live(conn, ~p"/entrada")
+
+      assert has_element?(view, "#inbox-bulk-approve", "Aprovar todos")
+      assert has_element?(view, "#inbox-bulk-ignore", "Ignorar todos")
+
+      html =
+        render_hook(view, "bulk_approve", %{
+          "items" => %{
+            to_string(tax.id) => %{"kind" => "expense", "category_name" => "DAS"},
+            to_string(income.id) => %{"kind" => "income"}
+          }
+        })
+
+      assert html =~ "2 itens aprovados."
+      assert html =~ "1 item ficou para você decidir"
+      refute has_element?(view, "#item-#{tax.id}")
+      refute has_element?(view, "#item-#{income.id}")
+      assert has_element?(view, "#item-#{bakery.id} button", "Conciliar")
+      assert has_element?(view, "aside .badge-primary", "1")
+      assert has_element?(view, "#inbox-bulk-approve[disabled]")
+
+      approved = Enum.find(Ledger.list_transactions(), &(&1.external_id == tax.external_id))
+      assert approved.category.name == "DAS"
+    end
+
+    test "selects items and acts only on the selection", %{
+      conn: conn,
+      items: [bakery, tax, income]
+    } do
+      {:ok, view, _html} = live(conn, ~p"/entrada")
+
+      view |> element("#item-#{income.id}-select") |> render_click()
+      assert has_element?(view, "#inbox-selected-count", "1 de 3 selecionado")
+      assert has_element?(view, "#inbox-bulk-ignore", "Ignorar 1")
+
+      view |> element("#inbox-bulk-ignore") |> render_click()
+      refute has_element?(view, "#item-#{income.id}")
+      assert Imports.get_item!(income.id).status == :ignored
+      refute has_element?(view, "#inbox-selected-count")
+
+      view |> element("#inbox-select-all") |> render_click()
+      assert has_element?(view, "#inbox-selected-count", "2 de 2 selecionados")
+      assert has_element?(view, "#inbox-bulk-approve", "Aprovar 1")
+
+      view |> element("#item-#{bakery.id}-select") |> render_click()
+      assert has_element?(view, "#inbox-selected-count", "1 de 2 selecionado")
+
+      render_hook(view, "bulk_approve", %{"items" => %{}})
+      refute has_element?(view, "#item-#{tax.id}")
+      assert has_element?(view, "#item-#{bakery.id}")
+      assert Imports.get_item!(bakery.id).status == :pending
+
+      view |> element("#inbox-select-all") |> render_click()
+      view |> element("#inbox-clear-selection") |> render_click()
+      assert has_element?(view, "#inbox-bulk", "Selecionar todos")
+    end
+
     test "filters by batch and bulk-approves confident items", %{conn: conn, batch: batch} do
       {:ok, view, html} = live(conn, ~p"/entrada?batch=#{batch.id}")
       assert html =~ batch.file_name

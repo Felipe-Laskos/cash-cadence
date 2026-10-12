@@ -707,7 +707,47 @@ defmodule CashCadence.Imports do
   end
 
   def ignore(%InboxItem{status: :pending} = item) do
-    item |> InboxItem.changeset(%{status: :ignored}) |> Repo.update()
+    with {:ok, item} <- item |> InboxItem.changeset(%{status: :ignored}) |> Repo.update() do
+      maybe_review_batch(item.batch_id)
+      {:ok, item}
+    end
+  end
+
+  def needs_decision?(%InboxItem{} = item),
+    do: not is_nil(item.match_transaction_id) or "possible_duplicate" in item.flags
+
+  def approve_items(ids, attrs_by_id \\ %{}) do
+    ids
+    |> pending_items()
+    |> Enum.reduce(%{approved: [], held: [], failed: []}, fn item, outcome ->
+      result =
+        cond do
+          needs_decision?(item) -> :held
+          match?({:ok, _}, approve(item, Map.get(attrs_by_id, item.id, %{}))) -> :approved
+          true -> :failed
+        end
+
+      Map.update!(outcome, result, &[item.id | &1])
+    end)
+  end
+
+  def ignore_items(ids) do
+    ids
+    |> pending_items()
+    |> Enum.flat_map(fn item ->
+      case ignore(item) do
+        {:ok, _item} -> [item.id]
+        {:error, _changeset} -> []
+      end
+    end)
+  end
+
+  defp pending_items(ids) do
+    Repo.all(
+      from i in InboxItem,
+        where: i.id in ^ids and i.status == :pending,
+        order_by: [asc: i.date, asc: i.id]
+    )
   end
 
   def approve_high_confidence(filters \\ %{}) do
