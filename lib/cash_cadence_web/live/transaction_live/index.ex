@@ -57,12 +57,29 @@ defmodule CashCadenceWeb.TransactionLive.Index do
     socket
     |> assign(
       count: length(transactions),
+      filtered: filtered_totals(transactions, filters),
       totals: Ledger.month_totals(month),
       uncategorized: Ledger.count_uncategorized(month),
       category_options: category_options(Ledger.category_suggestions()),
       categories: Ledger.list_categories()
     )
     |> stream(:days, group_by_day(transactions), reset: true)
+  end
+
+  defp filtered_totals(_transactions, %{kind: nil, category: "", search: ""}), do: nil
+
+  defp filtered_totals(transactions, _filters) do
+    Enum.reduce(transactions, %{expense: Money.zero(), income: Money.zero()}, fn
+      %{kind: :expense} = transaction, acc ->
+        net = Decimal.sub(transaction.amount, reimbursed_total(transaction))
+        %{acc | expense: Decimal.add(acc.expense, net)}
+
+      %{kind: :income, reimbursement_of_id: nil, amount: amount}, acc ->
+        %{acc | income: Decimal.add(acc.income, amount)}
+
+      _other, acc ->
+        acc
+    end)
   end
 
   defp group_by_day(transactions) do
@@ -538,6 +555,19 @@ defmodule CashCadenceWeb.TransactionLive.Index do
         </div>
 
         <footer class="flex flex-wrap items-center justify-end gap-6 border-t border-base-300 bg-base-200/60 px-4 py-3 text-sm text-base-content/70">
+          <span
+            :if={@filtered}
+            id="filtered-totals"
+            class="mr-auto flex flex-wrap items-center gap-x-3"
+          >
+            <span class="font-semibold text-base-content">Nos filtros</span>
+            <span :if={Money.positive?(@filtered.expense)}>
+              despesas <b class="tabular text-base-content">{brl(@filtered.expense)}</b>
+            </span>
+            <span :if={Money.positive?(@filtered.income)}>
+              receitas <b class="tabular text-income">{brl(@filtered.income)}</b>
+            </span>
+          </span>
           <span>Receitas <b class="tabular text-income">{amount(@totals.income, signed: true)}</b></span>
           <span>Despesas <b class="tabular text-base-content">{amount(@totals.expense)}</b></span>
           <span :if={Money.positive?(@totals.reimbursed)}>

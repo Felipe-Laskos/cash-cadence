@@ -5,10 +5,18 @@ defmodule CashCadenceWeb.ReportLive do
   alias CashCadence.Money
 
   @periods [{"3m", "3 meses", 3}, {"6m", "6 meses", 6}, {"12m", "12 meses", 12}]
+  @matrix_limit 12
 
   @impl true
-  def mount(_params, _session, socket),
-    do: {:ok, assign(socket, page_title: "Relatórios", periods: @periods)}
+  def mount(_params, _session, socket) do
+    {:ok,
+     assign(socket,
+       page_title: "Relatórios",
+       periods: @periods,
+       matrix_limit: @matrix_limit,
+       all_categories: false
+     )}
+  end
 
   @impl true
   def handle_params(params, _uri, socket) do
@@ -26,7 +34,7 @@ defmodule CashCadenceWeb.ReportLive do
     from = Date.shift(to, month: -(months - 1))
 
     series = Ledger.monthly_series(from, to)
-    matrix = Ledger.category_month_matrix(from, to, 12)
+    matrix = Ledger.category_month_matrix(from, to)
 
     chart = %{
       type: "bar",
@@ -58,9 +66,64 @@ defmodule CashCadenceWeb.ReportLive do
         incomes: Ledger.income_by_category(from, to),
         chart: chart
       )
+      |> assign_table()
       |> push_event("chart:report-chart", chart)
 
     {:noreply, socket}
+  end
+
+  @impl true
+  def handle_event("toggle_categories", _params, socket) do
+    {:noreply, socket |> update(:all_categories, &(!&1)) |> assign_table()}
+  end
+
+  defp assign_table(%{assigns: %{matrix: matrix, all_categories: all?}} = socket) do
+    assign(socket, table: if(all?, do: matrix, else: Ledger.fold_matrix(matrix, @matrix_limit)))
+  end
+
+  defp foldable?(%{rows: rows}), do: length(rows) > @matrix_limit + 1
+
+  defp cell_path(:rest, _month), do: nil
+  defp cell_path(:total, month), do: lancamentos_path(month, nil)
+  defp cell_path(nil, month), do: lancamentos_path(month, "none")
+  defp cell_path(category_id, month), do: lancamentos_path(month, category_id)
+
+  defp lancamentos_path(month, category) do
+    params =
+      %{"m" => month_param(month), "kind" => "expense", "category" => category}
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.new()
+
+    ~p"/lancamentos?#{params}"
+  end
+
+  defp row_id(%{category_id: nil}), do: "matrix-none"
+  defp row_id(%{category_id: id}), do: "matrix-#{id}"
+
+  attr :value, :any, required: true
+  attr :path, :string, default: nil
+
+  defp matrix_cell(%{value: nil} = assigns) do
+    ~H"""
+    <span class="block px-3 py-2 text-base-content/40">—</span>
+    """
+  end
+
+  defp matrix_cell(%{path: nil} = assigns) do
+    ~H"""
+    <span class="block px-3 py-2">{amount(@value)}</span>
+    """
+  end
+
+  defp matrix_cell(assigns) do
+    ~H"""
+    <.link
+      navigate={@path}
+      class="block px-3 py-2 transition-colors hover:bg-base-content/10 hover:underline focus-visible:bg-base-content/10 focus-visible:outline-none"
+    >
+      {amount(@value)}
+    </.link>
+    """
   end
 
   defp totals(series) do
@@ -199,14 +262,26 @@ defmodule CashCadenceWeb.ReportLive do
       <div class="grid gap-4 xl:grid-cols-3">
         <.card
           title="Categorias × mês (despesas)"
-          subtitle={"#{length(@matrix.rows)} maiores categorias · quanto mais escura a célula, maior o gasto"}
+          subtitle={"#{length(@matrix.rows)} categorias · quanto mais escura a célula, maior o gasto · clique num valor para ver os lançamentos"}
           class="xl:col-span-2"
         >
+          <:actions :if={foldable?(@matrix)}>
+            <button
+              type="button"
+              id="toggle-categories"
+              phx-click="toggle_categories"
+              class="btn btn-ghost btn-xs"
+            >
+              {if @all_categories,
+                do: "Só as #{@matrix_limit} maiores",
+                else: "Ver as #{length(@matrix.rows)}"}
+            </button>
+          </:actions>
           <.empty_state :if={@matrix.rows == []} icon="hero-table-cells">
             Nenhuma despesa no período.
           </.empty_state>
           <div :if={@matrix.rows != []} class="overflow-x-auto">
-            <table class="table table-sm">
+            <table id="category-matrix" class="table table-sm">
               <thead>
                 <tr>
                   <th>Categoria</th>
@@ -216,19 +291,47 @@ defmodule CashCadenceWeb.ReportLive do
                 </tr>
               </thead>
               <tbody>
-                <tr :for={row <- @matrix.rows}>
-                  <td class="font-medium">{row.name}</td>
+                <tr :for={row <- @table.rows} id={row_id(row)}>
+                  <td :if={row.category_id == :rest} class="font-medium">
+                    <button
+                      type="button"
+                      phx-click="toggle_categories"
+                      class="inline-flex cursor-pointer items-center gap-1 text-base-content/70 transition-colors hover:text-base-content"
+                    >
+                      Outras {row.count} categorias
+                      <.icon name="hero-chevron-down-micro" class="size-4" />
+                    </button>
+                  </td>
+                  <td :if={row.category_id != :rest} class="font-medium">{row.name}</td>
                   <td
                     :for={month <- @matrix.months}
-                    class="tabular text-right"
-                    style={heat_style(row.totals[month], @steps)}
+                    class={[
+                      "tabular p-0 text-right",
+                      row.category_id == :rest && "text-base-content/70"
+                    ]}
+                    style={row.category_id != :rest && heat_style(row.totals[month], @steps)}
                   >
-                    {if row.totals[month], do: amount(row.totals[month]), else: "—"}
+                    <.matrix_cell value={row.totals[month]} path={cell_path(row.category_id, month)} />
                   </td>
                   <td class="tabular text-right font-semibold">{amount(row.total)}</td>
                   <td class="tabular text-right text-base-content/60">{amount(row.average)}</td>
                 </tr>
               </tbody>
+              <tfoot>
+                <tr id="matrix-total" class="border-t border-base-300 text-base-content">
+                  <th>Total</th>
+                  <td :for={month <- @matrix.months} class="tabular p-0 text-right font-semibold">
+                    <.matrix_cell
+                      value={@matrix.totals.totals[month]}
+                      path={cell_path(:total, month)}
+                    />
+                  </td>
+                  <td class="tabular text-right font-bold">{amount(@matrix.totals.total)}</td>
+                  <td class="tabular text-right text-base-content/60">
+                    {amount(@matrix.totals.average)}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </.card>

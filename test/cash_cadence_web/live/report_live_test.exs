@@ -43,6 +43,43 @@ defmodule CashCadenceWeb.ReportLiveTest do
     assert has_element?(view, "a[download]")
   end
 
+  test "links matrix cells to the transactions of that category and month", %{conn: conn} do
+    food = CashCadence.Ledger.get_category_by_name("Comida")
+
+    {:ok, view, _html} = live(conn, ~p"/relatorios?to=2026-05")
+
+    cell = ~p"/lancamentos?#{%{"m" => "2026-05", "kind" => "expense", "category" => food.id}}"
+    assert has_element?(view, "#matrix-#{food.id} a[href='#{cell}']", "48,82")
+
+    month = ~p"/lancamentos?#{%{"m" => "2026-03", "kind" => "expense"}}"
+    assert has_element?(view, "#matrix-total a[href='#{month}']", "30,00")
+    assert has_element?(view, "#matrix-total", "78,82")
+    refute has_element?(view, "#toggle-categories")
+  end
+
+  test "folds the smaller categories and unfolds them on demand", %{conn: conn} do
+    for index <- 1..14 do
+      transaction_fixture(%{
+        date: ~D[2026-05-15],
+        amount: "#{200 + index}.00",
+        category_id: category_fixture().id
+      })
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/relatorios?to=2026-05")
+
+    assert has_element?(view, "#matrix-rest", "Outras 3 categorias")
+    refute has_element?(view, "#matrix-rest a")
+    assert has_element?(view, "#toggle-categories", "Ver as 15")
+
+    view |> element("#toggle-categories") |> render_click()
+    refute has_element?(view, "#matrix-rest")
+    assert has_element?(view, "#category-matrix td", "Comida")
+
+    view |> element("#toggle-categories", "Só as 12 maiores") |> render_click()
+    assert has_element?(view, "#matrix-rest")
+  end
+
   test "changes the period and anchor month", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/relatorios?p=6m&to=2026-05")
     assert render(view) =~ "dez/25–mai/26"

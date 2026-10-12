@@ -398,52 +398,78 @@ defmodule CashCadence.Ledger do
     |> Repo.aggregate(:count)
   end
 
-  def category_month_matrix(%Date{} = from, %Date{} = to, limit \\ 12) do
+  def category_month_matrix(%Date{} = from, %Date{} = to) do
     from = Date.beginning_of_month(from)
     to = Date.beginning_of_month(to)
     months = months_until(from, to)
 
-    rows =
+    spent =
       Repo.all(
         from t in active_transactions(),
-          left_join: c in assoc(t, :category),
           where: t.competence >= ^from and t.competence <= ^to and t.kind == :expense,
-          group_by: [c.id, c.name, t.competence],
-          select: %{
-            category_id: c.id,
-            name: c.name,
-            competence: t.competence,
-            total: sum(t.amount)
-          }
+          group_by: [t.category_id, t.competence],
+          select: {t.category_id, t.competence, sum(t.amount)}
       )
 
-    refunds =
+    refunded =
       from
       |> reimbursements_by_original_category(to)
-      |> Map.new(fn {category_id, competence, sum} -> {{category_id, competence}, sum} end)
+      |> Enum.map(fn {category_id, competence, sum} ->
+        {category_id, competence, Decimal.negate(sum)}
+      end)
 
-    rows
-    |> Enum.group_by(&{&1.category_id, &1.name})
-    |> Enum.map(fn {{category_id, name}, cells} ->
-      totals =
-        Map.new(cells, fn cell ->
-          refund = Map.get(refunds, {category_id, cell.competence}, Money.zero())
-          {cell.competence, Decimal.sub(cell.total, refund)}
-        end)
+    cells = Enum.group_by(spent ++ refunded, &elem(&1, 0))
+    names = category_names(Map.keys(cells))
 
-      total = totals |> Map.values() |> Money.sum()
+    rows =
+      cells
+      |> Enum.map(fn {category_id, cells} ->
+        totals =
+          Enum.reduce(cells, %{}, fn {_category_id, competence, sum}, acc ->
+            Map.update(acc, competence, sum, &Decimal.add(&1, sum))
+          end)
 
-      %{
-        category_id: category_id,
-        name: name || "Sem categoria",
-        totals: totals,
-        total: total,
-        average: Decimal.div(total, length(months)) |> Decimal.round(2)
-      }
+        matrix_row(category_id, Map.get(names, category_id, "Sem categoria"), totals, months)
+      end)
+      |> Enum.sort_by(&Decimal.to_float(&1.total), :desc)
+
+    %{months: months, rows: rows, totals: matrix_totals(rows, months)}
+  end
+
+  def fold_matrix(%{months: months, rows: rows} = matrix, limit) when length(rows) > limit + 1 do
+    {top, rest} = Enum.split(rows, limit)
+
+    folded =
+      :rest |> matrix_row("Outras", sum_by_month(rest), months) |> Map.put(:count, length(rest))
+
+    %{matrix | rows: top ++ [folded]}
+  end
+
+  def fold_matrix(matrix, _limit), do: matrix
+
+  defp matrix_row(category_id, name, totals, months) do
+    total = totals |> Map.values() |> Money.sum()
+
+    %{
+      category_id: category_id,
+      name: name,
+      totals: totals,
+      total: total,
+      average: Decimal.div(total, length(months)) |> Decimal.round(2)
+    }
+  end
+
+  defp matrix_totals(rows, months), do: matrix_row(:total, "Total", sum_by_month(rows), months)
+
+  defp sum_by_month(rows) do
+    Enum.reduce(rows, %{}, fn row, acc ->
+      Map.merge(acc, row.totals, fn _month, left, right -> Decimal.add(left, right) end)
     end)
-    |> Enum.sort_by(&Decimal.to_float(&1.total), :desc)
-    |> Enum.take(limit)
-    |> then(&%{months: months, rows: &1})
+  end
+
+  defp category_names(ids) do
+    ids = Enum.reject(ids, &is_nil/1)
+    Repo.all(from c in Category, where: c.id in ^ids, select: {c.id, c.name}) |> Map.new()
   end
 
   def income_by_category(%Date{} = from, %Date{} = to) do

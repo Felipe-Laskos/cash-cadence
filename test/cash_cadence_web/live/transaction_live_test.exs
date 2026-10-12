@@ -156,6 +156,28 @@ defmodule CashCadenceWeb.TransactionLiveTest do
     assert Ledger.get_transaction!(refund.id).reimbursement_of_id == nil
   end
 
+  test "sums what the filters show, net of reimbursements", %{conn: conn} do
+    food = category_fixture()
+    other = category_fixture()
+    dinner = transaction_fixture(%{date: ~D[2026-05-10], amount: "120.00", category_id: food.id})
+    transaction_fixture(%{date: ~D[2026-05-11], amount: "35.50", category_id: food.id})
+    transaction_fixture(%{date: ~D[2026-05-11], amount: "999.00", category_id: other.id})
+    refund = transaction_fixture(%{date: ~D[2026-05-12], kind: :income, amount: "20.00"})
+    {:ok, _} = Ledger.link_reimbursement(refund, dinner)
+
+    {:ok, view, _html} = live(conn, ~p"/lancamentos?m=2026-05")
+    refute has_element?(view, "#filtered-totals")
+
+    {:ok, view, _html} =
+      live(
+        conn,
+        ~p"/lancamentos?#{%{"m" => "2026-05", "kind" => "expense", "category" => food.id}}"
+      )
+
+    assert has_element?(view, "#filtered-totals", "135,50")
+    refute has_element?(view, "#filtered-totals", "receitas")
+  end
+
   test "keeps quick add inline and moves editing into a modal", %{conn: conn} do
     transaction = transaction_fixture(%{date: ~D[2026-05-13], amount: "100.00"})
 
