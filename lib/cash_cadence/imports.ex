@@ -20,15 +20,18 @@ defmodule CashCadence.Imports do
   def ingest_binary(binary, file_name, opts \\ []) do
     sha = :crypto.hash(:sha256, binary) |> Base.encode16(case: :lower)
 
-    with nil <- Repo.get_by(Batch, file_sha256: sha),
+    with {:ok, orphan} <- find_orphan(sha),
          {:ok, meta} <- Sniffer.detect(binary),
          decoded = binary |> Sniffer.strip_bom() |> Sniffer.transcode(meta.encoding),
-         {:ok, parsed} <- meta.parser.parse(decoded, password: opts[:password]) do
-      bank = parsed[:bank] || meta.bank
-      account = resolve_account(parsed.account, opts[:bank_account_id], bank)
+         {:ok, parsed} <- meta.parser.parse(decoded, password: opts[:password]),
+         bank = parsed[:bank] || meta.bank,
+         account = resolve_account(parsed.account, opts[:bank_account_id], bank),
+         :ok <- ensure_replaceable(orphan, account) do
       statement_competence = statement_competence(parsed, account)
 
       Repo.transaction(fn ->
+        discard(orphan)
+
         batch =
           %Batch{}
           |> Batch.changeset(%{
@@ -62,11 +65,28 @@ defmodule CashCadence.Imports do
         |> Repo.preload(:bank_account)
       end)
       |> maybe_auto_approve()
-    else
-      %Batch{} = batch -> {:error, {:already_imported, batch}}
-      {:error, reason} -> {:error, reason}
     end
   end
+
+  defp find_orphan(sha) do
+    case Repo.get_by(Batch, file_sha256: sha) do
+      nil -> {:ok, nil}
+      batch -> if orphan?(batch), do: {:ok, batch}, else: {:error, {:already_imported, batch}}
+    end
+  end
+
+  defp orphan?(%Batch{bank_account_id: nil, id: id}) do
+    not Repo.exists?(from i in InboxItem, where: i.batch_id == ^id and i.status != :pending)
+  end
+
+  defp orphan?(_batch), do: false
+
+  defp discard(nil), do: :ok
+  defp discard(%Batch{} = batch), do: Repo.delete!(batch)
+
+  defp ensure_replaceable(nil, _account), do: :ok
+  defp ensure_replaceable(%Batch{}, %BankAccount{}), do: :ok
+  defp ensure_replaceable(%Batch{} = batch, nil), do: {:error, {:already_imported, batch}}
 
   defp overlap_warnings(%BankAccount{} = account, %Date{} = period_start, %Date{} = period_end) do
     from(b in Batch,
@@ -192,7 +212,7 @@ defmodule CashCadence.Imports do
         flags(
           match,
           transfer?,
-          known_fingerprint?(fingerprint, batch.id),
+          known_fingerprint?([fingerprint | legacy_fingerprints(raw, account_id)], batch.id),
           suggestion.category_id,
           kind,
           reimbursement,
@@ -265,9 +285,12 @@ defmodule CashCadence.Imports do
     Classifier.classify(%{
       raw: raw.raw_description,
       normalized: normalized,
+      legacy: legacy_normalized(raw.payload),
       hint: raw.payload["bank_category"]
     })
   end
+
+  defp legacy_normalized(payload), do: Normalizer.normalize(payload["legacy_description"])
 
   defp put_classification(payload, classification) do
     source = classification.source
@@ -295,6 +318,7 @@ defmodule CashCadence.Imports do
       Classifier.classify(%{
         raw: item.raw_description,
         normalized: item.normalized_description,
+        legacy: legacy_normalized(item.payload),
         hint: item.payload["bank_category"]
       })
 
@@ -404,14 +428,21 @@ defmodule CashCadence.Imports do
     )
   end
 
-  defp known_fingerprint?(fingerprint, batch_id) do
+  defp legacy_fingerprints(raw, account_id) do
+    case legacy_normalized(raw.payload) do
+      "" -> []
+      legacy -> [fingerprint(account_id, raw.date, raw.amount, legacy)]
+    end
+  end
+
+  defp known_fingerprint?(fingerprints, batch_id) do
     Repo.exists?(
-      from t in Transaction, where: t.fingerprint == ^fingerprint and is_nil(t.deleted_at)
+      from t in Transaction, where: t.fingerprint in ^fingerprints and is_nil(t.deleted_at)
     ) or
       Repo.exists?(
         from i in InboxItem,
           where:
-            i.fingerprint == ^fingerprint and i.status == :pending and i.batch_id != ^batch_id
+            i.fingerprint in ^fingerprints and i.status == :pending and i.batch_id != ^batch_id
       )
   end
 
@@ -448,13 +479,25 @@ defmodule CashCadence.Imports do
   end
 
   defp resolve_account(%{account_ref: ref} = account, nil, bank) when is_binary(ref) do
-    Repo.get_by(BankAccount, external_ref: ref) || default_account(ref, bank, account[:kind])
+    find_by_ref(ref, bank) || default_account(ref, bank, account[:kind])
   end
 
   defp resolve_account(_account, nil, _bank), do: nil
 
   defp resolve_account(%{account_ref: ref}, account_id, _bank),
     do: remember_ref(Repo.get!(BankAccount, account_id), ref)
+
+  defp find_by_ref(ref, bank) do
+    Repo.get_by(BankAccount, external_ref: ref) ||
+      BankAccount
+      |> where([a], not is_nil(a.external_ref))
+      |> Repo.all()
+      |> Enum.find(&(&1.bank == bank and same_ref?(&1.external_ref, ref)))
+  end
+
+  defp same_ref?(left, right), do: without_leading_zeros(left) == without_leading_zeros(right)
+
+  defp without_leading_zeros(ref), do: String.replace(ref, ~r/\b0+(?=\d)/, "")
 
   defp default_account(ref, bank, kind)
        when bank in [:itau, :nubank] and kind in [:checking, :credit_card] do

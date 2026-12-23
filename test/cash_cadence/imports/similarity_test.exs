@@ -4,10 +4,17 @@ defmodule CashCadence.Imports.SimilarityTest do
   alias CashCadence.Imports.Similarity
 
   test "ignores the words that show up in every bank line" do
-    assert Similarity.shared("PIX TRANSF FELIPE", "PIX QRS PADARIA EXEMPLO") == 0
+    assert Similarity.shared("PIX TRANSF FULANO", "PIX QRS PADARIA EXEMPLO") == 0
 
-    assert Similarity.shared("PIX TRANSF FELIPE M L", "TRANSFERENCIA ENVIADA PELO PIX FELIPE") ==
+    assert Similarity.shared("PIX TRANSF FULANO M L", "TRANSFERENCIA ENVIADA PELO PIX FULANO") ==
              1
+
+    assert Similarity.shared("PIX ENVIADO AMIGO EXEMPLO", "PIX ENVIADO VIZINHO TESTE") == 0
+
+    assert Similarity.shared(
+             "PAGAMENTO DE PIX QR CODE PADARIA",
+             "PAGAMENTO DE PIX QR CODE MERCADO"
+           ) == 0
 
     assert Similarity.shared("FATURA PAGA BANCO EXEMPLO", "PAGAMENTO VIA CONTA") == 0
   end

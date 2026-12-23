@@ -1,0 +1,58 @@
+                                                                                                             CLIENTE EXEMPLO
+                                                                                 CPF: 000.000.000-00 agência: 0001 conta: 12345-6
+
+Saldo em conta
+R$ 1.093,00
+
+Extrato conta corrente
+Período de visualização: 01/05/2026 até 31/05/2026                                                Emitido em: 31/05/2026 10:00:00
+
+Lançamentos
+
+Data                  Lançamentos                    Descrição                             Valor (R$)                Saldo (R$)
+
+22/05/2026                                                                                                              1.093,00
+
+22/05/2026            PAGAMENTO DE PIX QR            RESTAURANTE EXEMPLO DA                    -37,50
+                      CODE                           ESQUINA LTDA
+
+21/05/2026            PIX DEVOLVIDO                  VIZINHO EXEMPLO                           -10,00
+
+21/05/2026            PIX RECEBIDO                   VIZINHO EXEMPLO                            10,00
+
+21/05/2026            PIX ENVIADO                    AMIGO EXEMPLO DE TESTE DA                 -50,00
+                                                     SILVA
+
+20/05/2026                                                                                                              1.180,50
+
+20/05/2026            PIX RECEBIDO                   CLIENTE EXEMPLO COMERCIO                 200,00
+                                                     LTDA
+
+18/05/2026            PAGAMENTO DE PIX QR            PADARIA EXEMPLO                           -12,50
+                      CODE
+
+Data                   Lançamentos                Descrição                                              Valor (R$)      Saldo (R$)
+
+12/05/2026                                                                                                                  993,00
+
+12/05/2026             PAGAMENTO DE               FATURA PAGA BANCO EXEMPLO                                -150,00
+                       FATURA
+
+12/05/2026             RENDIMENTOS                REND PAGO APLIC AUT MAIS                                     0,50
+
+10/05/2026             PIX RECEBIDO               AMIGO EXEMPLO DE TESTE DA                                  25,00
+                                                  SILVA
+
+05/05/2026                                                                                                                 1.117,50
+
+05/05/2026             PAGAMENTO DE PIX QR        POSTO EXEMPLO LTDA                                       -182,50
+                       CODE
+
+01/05/2026                                                                                                                 1.300,00
+
+
+Posição consolidada
+saldo total disponível R$ 1.093,00
+
+Os saldos acima são baseados nas informações disponíveis até esse instante e poderão ser alterados a qualquer momento.
+

@@ -21,7 +21,7 @@ Movimentações
 
                   Transferência recebida pelo Pix           EMPRESA EXEMPLO LTDA - 00.000.000/0001-00 - BANCO           3.000,00
 
-                                                            EXEMPLO S.A. (0999) Agência: 50 Conta: 430090-7
+                                                            EXEMPLO S.A. (0999) Agência: 99 Conta: 987654-3
 
                   Saldo do dia                                                                                          4.000,00
 
@@ -30,13 +30,13 @@ Movimentações
 
                   Transferência enviada pelo Pix            ORGAO EXEMPLO - 11.111.111/0001-11 - BANCO EXEMPLO            500,00
 
-                                                            S.A. (0999) Agência: 332 Conta: 12345-
+                                                            S.A. (0999) Agência: 111 Conta: 12345-
 
                                                             6
 
                   Transferência enviada pelo Pix            CLIENTE EXEMPLO - •••.000.000-•• - BANCO EXEMPLO              700,00
 
-                                                            S.A. (0999) Agência: 9713 Conta: 47107-7
+                                                            S.A. (0999) Agência: 4321 Conta: 54321-0
 
                   Pagamento de boleto efetuado              FORNECEDOR EXEMPLO LTDA                                     1.300,00
 
@@ -59,7 +59,7 @@ Fale com a Ouvidoria pelos meios disponíveis em nubank.com.br/contatos#ouvidori
 
                   Transferência Recebida                    EMPRESA EXEMPLO LTDA - 00.000.000/0001-00 - BANCO           3.000,00
 
-                                                            EXEMPLO S.A. (0999) Agência: 50 Conta: 430090-7
+                                                            EXEMPLO S.A. (0999) Agência: 99 Conta: 987654-3
 
                   Saldo do dia                                                                                          4.500,00
 

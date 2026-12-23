@@ -2,6 +2,7 @@ defmodule CashCadence.Imports.Parsers.PDF.ItauStatement do
   @moduledoc false
 
   alias CashCadence.Imports.{BrFormat, Raw}
+  alias CashCadence.Imports.Parsers.PDF.ItauColumns
   alias CashCadence.Money
 
   @line ~r/^\s*(\d{2}\/\d{2}\/\d{4})\s+(.+?)\s{2,}(-?[\d.]*\d,\d{2})\s*$/
@@ -12,14 +13,13 @@ defmodule CashCadence.Imports.Parsers.PDF.ItauStatement do
   @period ~r/período de visualização:\s*(\d{2}\/\d{2}\/\d{4})\s+até\s+(\d{2}\/\d{2}\/\d{4})/iu
 
   def recognizes?(text) when is_binary(text) do
-    String.contains?(text, "SALDO DO DIA") and Regex.match?(@header, text)
+    ItauColumns.recognizes?(text) or
+      (String.contains?(text, "SALDO DO DIA") and Regex.match?(@header, text))
   end
 
   def parse_text(text) when is_binary(text) do
     {transactions, balances, unknown} =
-      text
-      |> String.split(~r/\r?\n/)
-      |> Enum.reduce({[], [], []}, &classify/2)
+      if ItauColumns.recognizes?(text), do: ItauColumns.read(text), else: read_lines(text)
 
     transactions = Enum.reverse(transactions)
     balances = balances |> Enum.reverse() |> Enum.sort_by(& &1.date, Date)
@@ -44,6 +44,12 @@ defmodule CashCadence.Imports.Parsers.PDF.ItauStatement do
              Enum.map(Enum.reverse(unknown), &"Linha não reconhecida: #{&1}")
        }}
     end
+  end
+
+  defp read_lines(text) do
+    text
+    |> String.split(~r/\r?\n/)
+    |> Enum.reduce({[], [], []}, &classify/2)
   end
 
   defp classify(line, {transactions, balances, unknown}) do
@@ -72,6 +78,8 @@ defmodule CashCadence.Imports.Parsers.PDF.ItauStatement do
     do: {:transaction, %{posted_on: date, description: description, signed: amount}}
 
   defp build_entry(_date, _description, _amount, line), do: {:unknown, String.trim(line)}
+
+  defp to_raw(%{label: _, party: _} = row), do: ItauColumns.to_raw(row)
 
   defp to_raw(%{posted_on: posted_on, description: description, signed: signed}) do
     {label, effective} = split_effective(description, posted_on)

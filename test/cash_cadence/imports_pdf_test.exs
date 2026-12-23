@@ -3,7 +3,7 @@ defmodule CashCadence.ImportsPDFTest do
 
   import CashCadence.LedgerFixtures
 
-  alias CashCadence.{Imports, Ledger}
+  alias CashCadence.{Classifier, Imports, Ledger}
 
   @fixtures Path.expand("../support/fixtures/imports", __DIR__)
 
@@ -76,6 +76,100 @@ defmodule CashCadence.ImportsPDFTest do
                Imports.list_inbox(),
                &(&1.batch_id == first.id and "possible_duplicate" in &1.flags)
              )
+    end
+
+    test "reads the layout with a description column" do
+      account = bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+
+      assert {:ok, batch} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+      assert batch.bank == :itau
+      assert batch.account_kind == :checking
+      assert batch.bank_account_id == account.id
+      assert batch.warnings == []
+      assert batch.counts["total"] == 10
+      assert Decimal.equal?(batch.statement_balance, Decimal.new("1093.00"))
+    end
+
+    test "recognizes the account when the bank drops the leading zero of its number" do
+      account = bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+      {:ok, _} = Ledger.update_bank_account(account, %{external_ref: "0001/012345-6"})
+
+      assert {:ok, batch} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+      assert batch.bank_account_id == account.id
+      assert Ledger.get_bank_account!(account.id).external_ref == "0001/012345-6"
+    end
+
+    test "does not mistake another account for the one in the file" do
+      account = bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+      {:ok, _} = Ledger.update_bank_account(account, %{external_ref: "0001/912345-6"})
+
+      assert {:ok, batch} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+      assert batch.bank_account_id == nil
+    end
+
+    test "sending a file again replaces the batch that came in without an account" do
+      assert {:ok, orphan} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+      assert orphan.bank_account_id == nil
+
+      assert {:error, {:already_imported, _}} =
+               Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+
+      account = bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+      assert {:ok, batch} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+      assert batch.bank_account_id == account.id
+      assert Imports.count_pending() == 10
+      assert Enum.all?(Imports.list_inbox(), &(&1.batch_id == batch.id))
+
+      assert {:error, {:already_imported, _}} =
+               Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+    end
+
+    test "keeps a batch without account once any of its items was reviewed" do
+      assert {:ok, _batch} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+      [item | _] = Imports.list_inbox()
+      {:ok, _} = Imports.ignore(item)
+
+      bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+
+      assert {:error, {:already_imported, _}} =
+               Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+
+      assert Imports.count_pending() == 9
+    end
+
+    test "suggests in the new layout the category learned from the older one" do
+      food = category_fixture(%{name: "Padaria"})
+      :ok = Classifier.learn("PIX QRS PADARIA EXE", food.id)
+
+      assert {:ok, _batch} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+
+      bakery = Enum.find(Imports.list_inbox(), &(&1.description == "Pix QR: PADARIA EXEMPLO"))
+      assert bakery.suggested_category_id == food.id
+      refute "uncategorized" in bakery.flags
+
+      other = category_fixture(%{name: "Lanches"})
+      :ok = Classifier.learn(bakery.normalized_description, other.id)
+      Imports.reclassify_pending()
+
+      assert Imports.get_item!(bakery.id).suggested_category_id == other.id
+    end
+
+    test "flags lines already imported from the older layout" do
+      bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+
+      assert {:ok, _older} = Imports.ingest_file(fixture("itau_extrato.pdf"))
+      assert {:ok, newer} = Imports.ingest_file(fixture("itau_extrato_colunas.pdf"))
+
+      repeated =
+        for item <- Imports.list_inbox(),
+            item.batch_id == newer.id and "possible_duplicate" in item.flags,
+            do: item.description
+
+      assert Enum.sort(repeated) == [
+               "Fatura do cartão: BANCO EXEMPLO",
+               "Pix: CLIENTE EXEMPLO COMERCIO LTDA",
+               "Rendimento da conta"
+             ]
     end
 
     test "reads the card statement and approves an installment with the statement month" do

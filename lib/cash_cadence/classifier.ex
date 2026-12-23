@@ -24,13 +24,20 @@ defmodule CashCadence.Classifier do
       }
     else
       normalized
-      |> from_memory()
+      |> from_memory(subject[:legacy])
       |> Map.merge(%{kind: rule && rule.kind_override, rule_id: rule && rule.id})
     end
   end
 
   defp first_matching_rule(subject) do
     list_rules() |> Enum.filter(& &1.active) |> Enum.find(&matches?(&1, subject))
+  end
+
+  defp from_memory(normalized, legacy) do
+    case from_memory(normalized) do
+      %{category_id: nil} -> from_memory(legacy)
+      known -> known
+    end
   end
 
   defp from_memory(normalized) when normalized in [nil, ""],

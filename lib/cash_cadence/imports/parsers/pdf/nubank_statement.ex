@@ -16,6 +16,9 @@ defmodule CashCadence.Imports.Parsers.PDF.NubankStatement do
   @opening ~r/Saldo inicial\s+(-?[\d.]*\d,\d{2})/iu
   @closing ~r/Saldo final do período\s+(-?[\d.]*\d,\d{2})/iu
 
+  @yield ~r/Rendimento líquido\s+\+?\s*([\d.]*\d,\d{2})/iu
+  @yield_label "Rendimento líquido"
+
   @months ~w(JAN FEV MAR ABR MAI JUN JUL AGO SET OUT NOV DEZ)
 
   def recognizes?(text) when is_binary(text) do
@@ -39,6 +42,8 @@ defmodule CashCadence.Imports.Parsers.PDF.NubankStatement do
     else
       {period_start, period_end} = period(text)
       balances = Enum.reverse(state.balances)
+      chain = Enum.sort_by(opening(text, period_start, entries) ++ balances, & &1.date, Date)
+      entries = add_yields(entries, chain, text, period_end || max_date(entries))
 
       {:ok,
        %{
@@ -49,7 +54,7 @@ defmodule CashCadence.Imports.Parsers.PDF.NubankStatement do
          period_end: period_end || max_date(entries),
          balance: closing_balance(text, balances),
          transactions: Enum.map(entries, &to_raw/1),
-         warnings: balance_warnings(opening(text, period_start, entries) ++ balances, entries)
+         warnings: balance_warnings(chain, entries)
        }}
     end
   end
@@ -208,11 +213,40 @@ defmodule CashCadence.Imports.Parsers.PDF.NubankStatement do
     capture(@closing, text) || balances |> List.last() |> then(&(&1 && &1.amount))
   end
 
-  defp balance_warnings(balances, entries) do
-    balances
-    |> Enum.sort_by(& &1.date, Date)
+  defp add_yields(entries, chain, text, period_end) do
+    total = capture(@yield, text) || Money.zero()
+
+    if Money.positive?(total) do
+      yields =
+        for {date, amount} <- spread_yield(total, gaps(chain, entries), period_end),
+            do: %{date: date, label: @yield_label, description: "", signed: amount}
+
+      Enum.sort_by(entries ++ yields, & &1.date, Date)
+    else
+      entries
+    end
+  end
+
+  defp spread_yield(total, gaps, period_end) do
+    credited = for %{date: date, difference: difference} <- gaps, do: {date, difference}
+    rest = Decimal.sub(total, credited |> Enum.map(&elem(&1, 1)) |> Money.sum())
+
+    cond do
+      Enum.any?([rest | Enum.map(credited, &elem(&1, 1))], &Decimal.negative?/1) ->
+        [{period_end, total}]
+
+      Money.positive?(rest) ->
+        credited ++ [{period_end, rest}]
+
+      true ->
+        credited
+    end
+  end
+
+  defp gaps(chain, entries) do
+    chain
     |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.flat_map(fn [previous, current] ->
+    |> Enum.map(fn [previous, current] ->
       movement =
         entries
         |> Enum.filter(&between?(&1.date, previous.date, current.date))
@@ -221,16 +255,22 @@ defmodule CashCadence.Imports.Parsers.PDF.NubankStatement do
 
       expected = Decimal.add(previous.amount, movement)
 
-      if Decimal.equal?(expected, current.amount) do
-        []
-      else
-        [
-          "Saldo de #{Calendar.strftime(current.date, "%d/%m/%Y")} não bate: o extrato mostra " <>
-            "#{BrFormat.money(current.amount)} e a soma dos lançamentos dá #{BrFormat.money(expected)} " <>
-            "(diferença de #{BrFormat.money(Decimal.sub(current.amount, expected))})."
-        ]
-      end
+      %{
+        date: current.date,
+        shown: current.amount,
+        expected: expected,
+        difference: Decimal.sub(current.amount, expected)
+      }
     end)
+    |> Enum.reject(&Decimal.equal?(&1.difference, Money.zero()))
+  end
+
+  defp balance_warnings(chain, entries) do
+    for gap <- gaps(chain, entries) do
+      "Saldo de #{Calendar.strftime(gap.date, "%d/%m/%Y")} não bate: o extrato mostra " <>
+        "#{BrFormat.money(gap.shown)} e a soma dos lançamentos dá #{BrFormat.money(gap.expected)} " <>
+        "(diferença de #{BrFormat.money(gap.difference)})."
+    end
   end
 
   defp between?(date, after_date, until_date),

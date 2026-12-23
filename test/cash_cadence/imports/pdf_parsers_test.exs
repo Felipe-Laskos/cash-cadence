@@ -117,6 +117,103 @@ defmodule CashCadence.Imports.PDFParsersTest do
     end
   end
 
+  describe "ItauStatement.parse_text/1 with the description column" do
+    test "reads wrapped names, kinds and the balance chain across pages" do
+      text = fixture("itau_extrato_colunas.txt")
+      assert ItauStatement.recognizes?(text)
+      assert {:ok, parsed} = ItauStatement.parse_text(text)
+
+      assert parsed.bank == :itau
+      assert parsed.account == %{bank_id: "341", account_ref: "0001/12345-6", kind: :checking}
+      assert parsed.period_start == ~D[2026-05-01]
+      assert parsed.period_end == ~D[2026-05-31]
+      assert Decimal.equal?(parsed.balance, Decimal.new("1093.00"))
+      assert parsed.warnings == []
+
+      [
+        restaurant,
+        returned,
+        received,
+        sent,
+        client,
+        bakery,
+        card_payment,
+        yield,
+        friend,
+        fuel
+      ] = parsed.transactions
+
+      assert restaurant.raw_description ==
+               "PAGAMENTO DE PIX QR CODE RESTAURANTE EXEMPLO DA ESQUINA LTDA"
+
+      assert restaurant.description == "Pix QR: RESTAURANTE EXEMPLO DA ESQUINA LTDA"
+      assert restaurant.kind == :expense
+      assert restaurant.date == ~D[2026-05-22]
+      assert Decimal.equal?(restaurant.amount, Decimal.new("37.50"))
+
+      assert returned.kind == :expense
+      assert returned.description == "Pix devolvido: VIZINHO EXEMPLO"
+      assert received.kind == :income
+      assert sent.kind == :expense
+      assert sent.description == "Pix: AMIGO EXEMPLO DE TESTE DA SILVA"
+      assert client.kind == :income
+      assert client.description == "Pix: CLIENTE EXEMPLO COMERCIO LTDA"
+      assert bakery.date == ~D[2026-05-18]
+
+      assert card_payment.kind == :transfer
+      assert card_payment.description == "Fatura do cartão: BANCO EXEMPLO"
+      assert yield.kind == :income
+      assert yield.description == "Rendimento da conta"
+      assert friend.description == "Pix: AMIGO EXEMPLO DE TESTE DA SILVA"
+      assert Decimal.equal?(fuel.amount, Decimal.new("182.50"))
+    end
+
+    test "keeps the name the bank used to print in the older layout" do
+      {:ok, parsed} = ItauStatement.parse_text(fixture("itau_extrato_colunas.txt"))
+
+      assert Enum.map(parsed.transactions, & &1.payload["legacy_description"]) == [
+               "PIX QRS RESTAURANTE",
+               nil,
+               "PIX TRANSF VIZINHO",
+               "PIX TRANSF AMIGO E",
+               "PIX TRANSF CLIENTE",
+               "PIX QRS PADARIA EXE",
+               "FATURA PAGA BANCO EXEMPLO",
+               "REND PAGO APLIC AUT MAIS",
+               "PIX TRANSF AMIGO E",
+               "PIX QRS POSTO EXEMP"
+             ]
+    end
+
+    test "flags a balance that does not match and dated lines it cannot read" do
+      text =
+        fixture("itau_extrato_colunas.txt")
+        |> String.replace("1.180,50", "1.200,00")
+        |> String.replace("Posição consolidada", "02/05/2026    PIX ENVIADO    SEM VALOR")
+
+      assert {:ok, parsed} = ItauStatement.parse_text(text)
+      assert length(parsed.transactions) == 10
+      assert Enum.any?(parsed.warnings, &(&1 =~ "Saldo de 20/05/2026 não bate"))
+
+      assert Enum.any?(
+               parsed.warnings,
+               &(&1 == "Linha não reconhecida: 02/05/2026    PIX ENVIADO    SEM VALOR")
+             )
+    end
+
+    test "does not glue the footer to the last transaction" do
+      text =
+        Regex.replace(
+          ~r/^01\/05\/2026.*$/m,
+          fixture("itau_extrato_colunas.txt"),
+          ""
+        )
+
+      assert {:ok, parsed} = ItauStatement.parse_text(text)
+      assert List.last(parsed.transactions).description == "Pix QR: POSTO EXEMPLO LTDA"
+    end
+  end
+
   describe "ItauCard.parse_text/1" do
     test "reads payments as transfers, purchases with installments and hints, and checks totals" do
       text = fixture("itau_fatura.txt")
@@ -231,7 +328,7 @@ defmodule CashCadence.Imports.PDFParsersTest do
       assert Decimal.equal?(parsed.balance, Decimal.new("4500.50"))
       assert parsed.warnings == []
 
-      [salary, agency, own, supplier, june] = parsed.transactions
+      [salary, agency, own, supplier, june, yield] = parsed.transactions
 
       assert salary.date == ~D[2026-05-07]
       assert salary.posted_on == ~D[2026-05-07]
@@ -241,7 +338,7 @@ defmodule CashCadence.Imports.PDFParsersTest do
 
       assert salary.raw_description ==
                "Transferência recebida pelo Pix - EMPRESA EXEMPLO LTDA - 00.000.000/0001-00 - " <>
-                 "BANCO EXEMPLO S.A. (0999) Agência: 50 Conta: 430090-7"
+                 "BANCO EXEMPLO S.A. (0999) Agência: 99 Conta: 987654-3"
 
       assert agency.date == ~D[2026-05-11]
       assert agency.kind == :expense
@@ -255,13 +352,46 @@ defmodule CashCadence.Imports.PDFParsersTest do
 
       assert june.date == ~D[2026-06-05]
       assert june.kind == :income
+
+      assert yield.date == ~D[2026-06-30]
+      assert yield.kind == :income
+      assert yield.raw_description == "Rendimento líquido"
+      assert Decimal.equal?(yield.amount, Decimal.new("0.50"))
+    end
+
+    test "dates the yield on the day the balance shows it" do
+      text =
+        fixture("nubank_extrato.txt")
+        |> String.replace("1.500,00", "1.500,20")
+        |> String.replace("4.500,00", "4.500,50")
+
+      assert {:ok, parsed} = NubankStatement.parse_text(text)
+      assert parsed.warnings == []
+
+      yields = Enum.filter(parsed.transactions, &(&1.raw_description == "Rendimento líquido"))
+
+      assert Enum.map(yields, &{&1.date, Decimal.to_string(&1.amount)}) == [
+               {~D[2026-05-11], "0.20"},
+               {~D[2026-06-05], "0.30"}
+             ]
+    end
+
+    test "ignores a period without yield" do
+      text =
+        fixture("nubank_extrato.txt")
+        |> String.replace("+0,50", "+0,00")
+        |> String.replace("4.500,50", "4.500,00")
+
+      assert {:ok, parsed} = NubankStatement.parse_text(text)
+      assert length(parsed.transactions) == 5
+      assert parsed.warnings == []
     end
 
     test "reads an entry even when a single space separates the description from the amount" do
       text = String.replace(fixture("nubank_extrato.txt"), ~r/ {2,}1\.300,00/, " 1.300,00")
 
       assert {:ok, parsed} = NubankStatement.parse_text(text)
-      assert length(parsed.transactions) == 5
+      assert length(parsed.transactions) == 6
       assert parsed.warnings == []
     end
 
@@ -274,6 +404,9 @@ defmodule CashCadence.Imports.PDFParsersTest do
       assert broken_day =~ "o extrato mostra R$ 1.600,00"
       assert broken_day =~ "diferença de R$ 100,00"
       assert next_day =~ "Saldo de 05/06/2026 não bate"
+
+      assert %{date: ~D[2026-06-30], raw_description: "Rendimento líquido"} =
+               List.last(parsed.transactions)
     end
   end
 
