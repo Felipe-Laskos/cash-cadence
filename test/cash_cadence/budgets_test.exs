@@ -65,6 +65,29 @@ defmodule CashCadence.BudgetsTest do
       assert phone.progress == 100
     end
 
+    test "a few cents of installment rounding do not keep a bill open" do
+      bill = recurring_bill_fixture(%{name: "Parcela", expected_amount: "120.30"})
+      competence = ~D[2026-07-01]
+      find = fn -> Enum.find(Budgets.month_panel(competence).items, &(&1.bill.id == bill.id)) end
+
+      transaction =
+        transaction_fixture(%{
+          date: ~D[2026-07-07],
+          amount: "120.25",
+          category_id: bill.category_id
+        })
+
+      item = find.()
+      assert item.status == :paid
+      assert item.progress == 100
+      assert_money(item.remaining, "0")
+
+      {:ok, _} = CashCadence.Ledger.update_transaction(transaction, %{"amount" => "120.24"})
+      item = find.()
+      assert item.status == :partial
+      assert_money(item.remaining, "0.06")
+    end
+
     test "totals the panel" do
       panel = Budgets.month_panel(~D[2026-05-01])
       assert_money(panel.expected_total, "610.00")

@@ -186,7 +186,7 @@ defmodule CashCadence.Imports do
 
     suggestion =
       classification
-      |> with_bill_fallback(raw, normalized)
+      |> with_bill(raw, normalized)
       |> suggestion_for_kind(kind)
 
     reimbursement = reimbursement_candidate(kind, raw)
@@ -256,22 +256,34 @@ defmodule CashCadence.Imports do
 
   defp statement_competence(_parsed, _account), do: nil
 
-  defp with_bill_fallback(%{category_id: nil} = classification, subject, normalized) do
-    case Budgets.find_bill_match(subject.kind, subject.amount, subject.competence, normalized) do
-      nil ->
-        classification
+  defp with_bill(%{source: :rule} = classification, _subject, _normalized), do: classification
 
-      %{bill: bill, strong?: strong?} ->
-        Map.merge(classification, %{
-          category_id: bill.category_id,
-          confidence: if(strong?, do: :high, else: :medium),
-          source: :bill,
-          bill: bill
-        })
+  defp with_bill(%{category_id: known} = classification, subject, normalized) do
+    %{kind: kind, amount: amount, competence: competence} = subject
+    shared = Budgets.find_shared_bill(kind, amount, competence, normalized)
+
+    cond do
+      shared && (is_nil(known) or known in shared.category_ids) ->
+        put_bill(classification, shared)
+
+      is_nil(known) ->
+        put_bill(classification, Budgets.find_bill_match(kind, amount, competence, normalized))
+
+      true ->
+        classification
     end
   end
 
-  defp with_bill_fallback(classification, _subject, _normalized), do: classification
+  defp put_bill(classification, nil), do: classification
+
+  defp put_bill(classification, %{bill: bill, strong?: strong?}) do
+    Map.merge(classification, %{
+      category_id: bill.category_id,
+      confidence: if(strong?, do: :high, else: :medium),
+      source: :bill,
+      bill: bill
+    })
+  end
 
   defp suggestion_for_kind(_suggestion, :transfer),
     do: %{category_id: nil, confidence: :none, source: nil}
@@ -326,7 +338,7 @@ defmodule CashCadence.Imports do
 
     suggestion =
       classification
-      |> with_bill_fallback(
+      |> with_bill(
         %{kind: kind, amount: item.amount, competence: item.competence},
         item.normalized_description
       )

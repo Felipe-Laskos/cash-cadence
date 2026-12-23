@@ -10,6 +10,7 @@ defmodule CashCadence.Budgets do
   alias CashCadence.Repo
 
   @tolerance Decimal.new("0.10")
+  @rounding_slack Decimal.new("0.05")
 
   def list_recurring_bills(opts \\ []) do
     competence = opts[:competence] && Date.beginning_of_month(opts[:competence])
@@ -289,10 +290,53 @@ defmodule CashCadence.Budgets do
 
   def find_bill_match(_kind, _amount, _competence, _normalized), do: nil
 
+  def find_shared_bill(kind, %Decimal{} = amount, %Date{} = competence, normalized)
+      when kind in [:expense, :income] and is_binary(normalized) do
+    competence = Date.beginning_of_month(competence)
+
+    bills =
+      [kind: kind, competence: competence]
+      |> list_recurring_bills()
+      |> Enum.filter(&text_match?(&1, normalized))
+
+    category_ids = bills |> Enum.map(& &1.category_id) |> Enum.uniq()
+
+    if length(category_ids) > 1 do
+      {bill, strong?} = closest_bill(bills, amount, competence, kind)
+      %{bill: bill, strong?: strong?, category_ids: category_ids}
+    end
+  end
+
+  def find_shared_bill(_kind, _amount, _competence, _normalized), do: nil
+
+  defp closest_bill(bills, amount, competence, kind) do
+    case Enum.filter(bills, &within_tolerance?(&1, amount)) do
+      [] -> {bills |> still_open(competence, kind) |> Enum.min_by(&distance(&1, amount)), false}
+      matching -> {Enum.min_by(matching, &distance(&1, amount)), true}
+    end
+  end
+
+  defp still_open(bills, competence, kind) do
+    paid = paid_amounts(bills, competence, kind)
+
+    case Enum.reject(bills, &fully_paid?(&1, Map.fetch!(paid, &1.id))) do
+      [] -> bills
+      open -> open
+    end
+  end
+
+  defp text_match?(%{match_text: text}, normalized),
+    do: is_binary(text) and String.contains?(normalized, text)
+
+  defp distance(bill, amount), do: amount |> Decimal.sub(bill.expected_amount) |> Decimal.abs()
+
+  defp within_tolerance?(bill, amount),
+    do: Decimal.compare(distance(bill, amount), tolerance(bill.expected_amount)) != :gt
+
   defp bill_score(bill, amount, normalized) do
-    text? = is_binary(bill.match_text) and String.contains?(normalized, bill.match_text)
-    distance = amount |> Decimal.sub(bill.expected_amount) |> Decimal.abs()
-    within? = Decimal.compare(distance, tolerance(bill.expected_amount)) != :gt
+    text? = text_match?(bill, normalized)
+    distance = distance(bill, amount)
+    within? = within_tolerance?(bill, amount)
 
     cond do
       text? and within? -> {0, distance}
@@ -303,7 +347,10 @@ defmodule CashCadence.Budgets do
 
   defp tolerance(expected), do: Decimal.mult(expected, @tolerance)
 
-  defp fully_paid?(bill, paid), do: Decimal.compare(paid, bill.expected_amount) != :lt
+  defp fully_paid?(bill, paid) do
+    missing = Decimal.sub(bill.expected_amount, paid)
+    Money.positive?(paid) and Decimal.compare(missing, @rounding_slack) != :gt
+  end
 
   def plan_installments(%{number: number, of: of} = plan)
       when is_integer(number) and is_integer(of) and number < of do
@@ -341,8 +388,8 @@ defmodule CashCadence.Budgets do
     status =
       cond do
         not Money.positive?(paid) -> :unpaid
-        Decimal.compare(paid, expected) == :lt -> :partial
-        true -> :paid
+        fully_paid?(bill, paid) -> :paid
+        true -> :partial
       end
 
     due_on = due_on(bill, competence)
@@ -358,7 +405,7 @@ defmodule CashCadence.Budgets do
           do: Decimal.sub(paid, expected),
           else: Money.zero()
         ),
-      progress: progress(paid, expected),
+      progress: if(status == :paid, do: 100, else: progress(paid, expected)),
       due_on: due_on,
       due_in: due_in(due_on, status),
       overdue?: status != :paid and overdue?(due_on),

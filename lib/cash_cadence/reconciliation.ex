@@ -14,7 +14,9 @@ defmodule CashCadence.Reconciliation do
     |> Enum.reject(&(&1.steps == []))
   end
 
-  def open_checks, do: statement_checks() |> Enum.flat_map(& &1.steps) |> Enum.reject(& &1.ok?)
+  def open_checks do
+    statement_checks() |> Enum.flat_map(& &1.steps) |> Enum.reject(&(&1.ok? or &1.offset?))
+  end
 
   def month_checklist(%Date{} = competence) do
     competence = Date.beginning_of_month(competence)
@@ -34,6 +36,33 @@ defmodule CashCadence.Reconciliation do
     |> statements()
     |> Enum.chunk_every(2, 1, :discard)
     |> Enum.map(fn [previous, current] -> step(account, previous, current) end)
+    |> mark_offsets()
+  end
+
+  defp mark_offsets([]), do: []
+
+  defp mark_offsets([step | rest] = steps) do
+    case offset_size(steps) do
+      nil ->
+        [step | mark_offsets(rest)]
+
+      size ->
+        {run, others} = Enum.split(steps, size)
+        Enum.map(run, &%{&1 | offset?: not &1.ok?}) ++ mark_offsets(others)
+    end
+  end
+
+  defp offset_size([%{ok?: true} | _steps]), do: nil
+
+  defp offset_size(steps) do
+    steps
+    |> Enum.take_while(&(&1.unknown_transfers == 0))
+    |> Enum.scan(Money.zero(), &Decimal.add(&1.difference, &2))
+    |> Enum.find_index(&Decimal.equal?(&1, Money.zero()))
+    |> case do
+      nil -> nil
+      index -> index + 1
+    end
   end
 
   defp statements(%BankAccount{id: id}) do
@@ -61,7 +90,8 @@ defmodule CashCadence.Reconciliation do
       unknown_transfers: movement.unknown,
       last_entry: movement.last_entry,
       silent_days: silent_days(movement.last_entry, current.period_end),
-      ok?: Decimal.equal?(difference, Money.zero()) and movement.unknown == 0
+      ok?: Decimal.equal?(difference, Money.zero()) and movement.unknown == 0,
+      offset?: false
     }
   end
 

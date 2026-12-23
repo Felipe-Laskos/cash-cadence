@@ -4,7 +4,7 @@ defmodule CashCadence.ImportsBudgetTest do
   import CashCadence.BudgetsFixtures
   import CashCadence.LedgerFixtures
 
-  alias CashCadence.{Budgets, Imports, Repo}
+  alias CashCadence.{Budgets, Classifier, Imports, Repo}
   alias CashCadence.Imports.{Batch, InboxItem}
 
   @fixtures Path.expand("../support/fixtures/imports", __DIR__)
@@ -30,6 +30,91 @@ defmodule CashCadence.ImportsBudgetTest do
     assert tax.payload["suggestion_source"] == "bill"
     assert tax.payload["bill_name"] == "DAS"
     refute "uncategorized" in tax.flags
+  end
+
+  describe "bills that share the same description" do
+    setup do
+      das = category_fixture(%{name: "DAS"})
+      darf = category_fixture(%{name: "DARF"})
+      attrs = %{match_text: "receita federal"}
+
+      recurring_bill_fixture(
+        Map.merge(attrs, %{name: "DAS", expected_amount: "390.00", category_id: das.id})
+      )
+
+      recurring_bill_fixture(
+        Map.merge(attrs, %{name: "DARF", expected_amount: "200.00", category_id: darf.id})
+      )
+
+      {:ok, _batch} = Imports.ingest_file(fixture("nubank_conta.ofx"))
+      tax = Enum.find(Imports.list_inbox(), &Decimal.equal?(&1.amount, Decimal.new("390.00")))
+      %{das: das, darf: darf, tax: tax}
+    end
+
+    defp reclassified(item, amount) do
+      item |> Ecto.Changeset.change(amount: Decimal.new(amount)) |> Repo.update!()
+      Imports.reclassify_pending()
+      Imports.get_item!(item.id)
+    end
+
+    test "the amount decides, even when the memory points to the other one", %{
+      das: das,
+      darf: darf,
+      tax: tax
+    } do
+      for _ <- 1..3, do: Classifier.learn(tax.normalized_description, darf.id)
+
+      item = reclassified(tax, "390.00")
+      assert item.suggested_category_id == das.id
+      assert item.confidence == :high
+      assert item.payload["bill_name"] == "DAS"
+
+      item = reclassified(tax, "205.55")
+      assert item.suggested_category_id == darf.id
+      assert item.confidence == :high
+    end
+
+    test "an amount close to none of them asks for a look", %{darf: darf, tax: tax} do
+      item = reclassified(tax, "260.40")
+      assert item.suggested_category_id == darf.id
+      assert item.confidence == :medium
+    end
+
+    test "with one of them already paid, the other one is the candidate", %{
+      das: das,
+      darf: darf,
+      tax: tax
+    } do
+      transaction_fixture(%{
+        date: tax.date,
+        competence: tax.competence,
+        amount: "390.00",
+        category_id: das.id,
+        description: "RECEITA FEDERAL",
+        normalized_description: "RECEITA FEDERAL"
+      })
+
+      item = reclassified(tax, "300.00")
+      assert item.suggested_category_id == darf.id
+      assert item.confidence == :medium
+    end
+
+    test "a rule or a category outside the shared bills still wins", %{tax: tax} do
+      fine = category_fixture(%{name: "Multa"})
+      Classifier.learn(tax.normalized_description, fine.id)
+      assert reclassified(tax, "390.00").suggested_category_id == fine.id
+
+      other = category_fixture(%{name: "Impostos"})
+
+      {:ok, _rule} =
+        Classifier.create_rule(%{
+          "pattern" => "receita federal",
+          "match_kind" => "contains",
+          "category_id" => other.id
+        })
+
+      assert reclassified(tax, "390.00").suggested_category_id == other.id
+    end
   end
 
   test "uses the statement month as competence for cards configured that way" do
