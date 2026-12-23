@@ -11,6 +11,7 @@ defmodule CashCadence.Backup do
     {"bank_accounts", CashCadence.Ledger.BankAccount},
     {"import_batches", CashCadence.Imports.Batch},
     {"transactions", CashCadence.Ledger.Transaction},
+    {"duplicate_dismissals", CashCadence.Ledger.DuplicateDismissal},
     {"recurring_bills", CashCadence.Budgets.RecurringBill},
     {"recurring_bill_amounts", CashCadence.Budgets.BillAmount},
     {"rules", CashCadence.Classifier.Rule},
@@ -95,8 +96,10 @@ defmodule CashCadence.Backup do
   defp json_value(value), do: value
 
   defp cast_row(schema, row) do
+    fields = Map.new(schema.__schema__(:fields), &{Atom.to_string(&1), &1})
+
     Map.new(row, fn {key, value} ->
-      field = String.to_existing_atom(key)
+      field = Map.fetch!(fields, key)
       {:ok, cast} = Ecto.Type.cast(schema.__schema__(:type, field), value)
       {field, cast}
     end)
