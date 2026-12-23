@@ -2,25 +2,33 @@ defmodule CashCadenceWeb.InboxLive do
   use CashCadenceWeb, :live_view
 
   alias CashCadence.{Imports, Ledger}
+  alias CashCadence.Imports.{InboxFilter, InvoicePayment}
 
   @kinds [{"Despesa", "expense"}, {"Receita", "income"}, {"Transferência", "transfer"}]
+  @groups [
+    {"Todos", nil},
+    {"Confiança alta", "high"},
+    {"Confiança média", "medium"},
+    {"Sem categoria", "none"},
+    {"Transferências", "transfer"}
+  ]
 
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(page_title: "Caixa de entrada", kinds: @kinds)
+     |> assign(page_title: "Caixa de entrada", kinds: @kinds, groups: @groups)
      |> stream_configure(:items, dom_id: &"item-#{&1.id}")}
   end
 
   @impl true
   def handle_params(params, _uri, socket) do
     batch = params["batch"] && Imports.get_batch!(params["batch"])
-    {:noreply, socket |> assign(batch: batch) |> reload()}
+    {:noreply, socket |> assign(batch: batch, filter: InboxFilter.parse(params)) |> reload()}
   end
 
   defp reload(socket) do
-    items = Imports.list_inbox(filters(socket))
+    items = list_items(socket)
 
     socket
     |> assign(
@@ -28,23 +36,85 @@ defmodule CashCadenceWeb.InboxLive do
       selected: MapSet.new()
     )
     |> track(items)
-    |> stream(:items, items, reset: true)
+    |> stream(:items, InboxFilter.filter(items, socket.assigns.filter), reset: true)
   end
 
-  defp filters(%{assigns: %{batch: batch}}), do: %{batch_id: batch && batch.id}
+  defp list_items(%{assigns: %{batch: batch}}),
+    do: Imports.list_inbox(%{batch_id: batch && batch.id})
 
-  defp track(socket, items) do
+  defp track(%{assigns: %{filter: filter}} = socket, all_items) do
+    items = InboxFilter.filter(all_items, filter)
+
     socket
     |> assign(
       count: length(items),
+      total: length(all_items),
+      filtered?: InboxFilter.active?(filter),
+      group_counts: InboxFilter.group_counts(all_items, filter),
+      facets: facets(all_items),
+      orphans: Enum.count(all_items, &is_nil(&1.bank_account_id)),
       confident: Enum.count(items, &(&1.confidence == :high and &1.flags == [])),
       view_ids: Enum.map(items, & &1.id),
       held_ids: items |> Enum.filter(&Imports.needs_decision?/1) |> MapSet.new(& &1.id),
+      invoice_hints: InvoicePayment.hints(all_items),
       inbox_count: Imports.count_pending(),
       batches: Imports.pending_batches()
     )
     |> put_bulk()
   end
+
+  defp facets(items) do
+    %{
+      categories: facet(items, & &1.suggested_category, "Sem sugestão"),
+      accounts: facet(items, & &1.bank_account, "Conta não reconhecida"),
+      months:
+        items
+        |> Enum.group_by(&InboxFilter.month/1)
+        |> Enum.sort_by(&elem(&1, 0), :desc)
+        |> Enum.map(fn {value, [item | _] = group} ->
+          {"#{month_label(item.competence)} (#{length(group)})", value}
+        end)
+    }
+  end
+
+  defp facet(items, reference, missing) do
+    {known, unknown} = items |> Enum.group_by(reference) |> Map.pop(nil, []) |> swap()
+
+    options =
+      known
+      |> Enum.sort_by(fn {entry, _items} -> String.downcase(entry.name) end)
+      |> Enum.map(fn {entry, group} -> {"#{entry.name} (#{length(group)})", "#{entry.id}"} end)
+
+    if unknown == [], do: options, else: options ++ [{"#{missing} (#{length(unknown)})", "none"}]
+  end
+
+  defp swap({left, right}), do: {right, left}
+
+  defp inbox_path(%{filter: filter, batch: batch}, overrides) do
+    params =
+      filter
+      |> InboxFilter.to_params()
+      |> Map.put("batch", batch && batch.id)
+      |> Map.merge(overrides)
+      |> Map.reject(fn {_key, value} -> value in [nil, ""] end)
+
+    ~p"/entrada?#{params}"
+  end
+
+  defp group_hint("high"),
+    do:
+      "Regra sua ou lugar que você já categorizou mais de uma vez. Leia por cima e aprove juntos."
+
+  defp group_hint("medium"),
+    do: "O app viu esse nome uma vez só, ou achou pelo valor de uma fixa. Leia um a um."
+
+  defp group_hint("none"),
+    do: "Lugares novos. Preencha a categoria no cartão; da próxima vez ela já vem sugerida."
+
+  defp group_hint("transfer"),
+    do: "Dinheiro entre as suas contas e pagamento de fatura: não conta como gasto nem receita."
+
+  defp group_hint(_group), do: nil
 
   defp put_bulk(%{assigns: assigns} = socket) do
     scope = scope_ids(assigns)
@@ -69,11 +139,32 @@ defmodule CashCadenceWeb.InboxLive do
   end
 
   defp drop_items(socket, ids) do
+    items = list_items(socket)
+
     ids
     |> Enum.reduce(socket, &stream_delete_by_dom_id(&2, :items, "item-#{&1}"))
     |> assign(selected: MapSet.difference(socket.assigns.selected, MapSet.new(ids)))
-    |> track(Imports.list_inbox(filters(socket)))
+    |> track(items)
+    |> refresh_invoice_hints(items, socket.assigns.invoice_hints)
   end
+
+  defp refresh_invoice_hints(%{assigns: assigns} = socket, items, previous) do
+    items
+    |> Enum.filter(
+      &(&1.id in assigns.view_ids and
+          hint_state(assigns.invoice_hints, &1) != hint_state(previous, &1))
+    )
+    |> Enum.reduce(socket, &stream_insert(&2, :items, &1))
+  end
+
+  defp hint_state(hints, item) do
+    case hints[item.id] do
+      {state, _other_side} -> state
+      nil -> nil
+    end
+  end
+
+  defp repeated_invoice?(hints, item), do: hint_state(hints, item) in [:booked, :waiting]
 
   defp other_competence?(%{competence: %Date{} = competence, date: %Date{} = date}),
     do: competence.year != date.year or competence.month != date.month
@@ -110,11 +201,15 @@ defmodule CashCadenceWeb.InboxLive do
   defp count_of(1, singular, _plural), do: "1 #{singular}"
   defp count_of(count, _singular, plural), do: "#{count} #{plural}"
 
+  defp approved_kind(%{failed: [_ | _]}), do: :error
+  defp approved_kind(%{held: [_ | _]}), do: :warning
+  defp approved_kind(_outcome), do: :info
+
   defp approved_message(%{approved: approved, held: held, failed: failed}) do
     [
       "#{count_of(length(approved), "item aprovado", "itens aprovados")}.",
       held != [] &&
-        "#{count_of(length(held), "item ficou", "itens ficaram")} para você decidir: conciliação ou possível duplicata.",
+        "#{count_of(length(held), "item ficou", "itens ficaram")} para você decidir: conciliação, possível duplicata ou pagamento de fatura repetido.",
       failed != [] &&
         "#{count_of(length(failed), "item não passou", "itens não passaram")}: confira tipo, categoria, data e valor."
     ]
@@ -129,7 +224,7 @@ defmodule CashCadenceWeb.InboxLive do
     if held > 0,
       do:
         question <>
-          " #{count_of(held, "item fica", "itens ficam")} na caixa para você decidir: conciliação ou possível duplicata.",
+          " #{count_of(held, "item fica", "itens ficam")} na caixa para você decidir: conciliação, possível duplicata ou pagamento de fatura repetido.",
       else: question
   end
 
@@ -137,6 +232,11 @@ defmodule CashCadenceWeb.InboxLive do
     do: "Ignorar #{count_of(size, "item", "itens")}? Saem da caixa sem virar lançamento."
 
   @impl true
+  def handle_event("filter", params, socket) do
+    overrides = Map.take(params, ~w(alert kind category account month batch q))
+    {:noreply, push_patch(socket, to: inbox_path(socket.assigns, overrides))}
+  end
+
   def handle_event("approve", %{"item_id" => id, "item" => attrs}, socket) do
     item = Imports.get_item!(id)
 
@@ -213,7 +313,7 @@ defmodule CashCadenceWeb.InboxLive do
     {:noreply,
      socket
      |> drop_items(outcome.approved)
-     |> put_flash(if(outcome.failed == [], do: :info, else: :error), approved_message(outcome))}
+     |> put_flash(approved_kind(outcome), approved_message(outcome))}
   end
 
   def handle_event("bulk_ignore", _params, socket) do
@@ -292,6 +392,84 @@ defmodule CashCadenceWeb.InboxLive do
          item.match_transaction.category.name) || ""
   end
 
+  defp group_count(counts, nil), do: counts |> Map.values() |> Enum.sum()
+  defp group_count(counts, group), do: Map.fetch!(counts, group)
+
+  defp other_account(%{bank_account: %{name: name}}), do: " pela #{name}"
+  defp other_account(_other), do: ""
+
+  attr :id, :string, required: true
+  attr :hint, :any, required: true
+
+  defp invoice_hint(%{hint: nil} = assigns), do: ~H""
+
+  defp invoice_hint(%{hint: {:outflow, _}} = assigns) do
+    ~H"""
+    <div id={@id} data-hint="outflow" class="alert alert-success alert-soft py-2 text-sm">
+      <.icon name="hero-check-circle-micro" class="size-4" />
+      <span>
+        <b>Provavelmente é para aprovar.</b>
+        É o dinheiro saindo da conta para pagar a fatura do cartão. Não conta como gasto, porque as
+        compras já entram pela própria fatura.
+      </span>
+    </div>
+    """
+  end
+
+  defp invoice_hint(%{hint: {:missing, _}} = assigns) do
+    ~H"""
+    <div id={@id} data-hint="missing" class="alert alert-warning alert-soft py-2 text-sm">
+      <.icon name="hero-exclamation-triangle-micro" class="size-4" />
+      <span>
+        <b>Espere para decidir.</b>
+        É o pagamento da fatura visto pelo cartão, mas a saída da conta ainda não apareceu. Importe
+        o extrato da conta desse período: é por lá que o pagamento entra no livro, e aí este aqui
+        pode ser ignorado.
+      </span>
+    </div>
+    """
+  end
+
+  defp invoice_hint(%{hint: {state, other}} = assigns) do
+    assigns = assign(assigns, state: state, other: other)
+
+    ~H"""
+    <div id={@id} data-hint={@state} class="alert alert-warning alert-soft py-2 text-sm">
+      <.icon name="hero-no-symbol-micro" class="size-4" />
+      <span>
+        <b>Provavelmente é para ignorar.</b>
+        É o mesmo pagamento de fatura visto pelo cartão. A saída de
+        <b>{brl(@other.amount)} em {short_date(@other.date)}{other_account(@other)}</b>
+        {if @state == :booked,
+          do: "já está no livro.",
+          else: "também está nesta caixa: aprove aquela e ignore esta."}
+      </span>
+    </div>
+    """
+  end
+
+  attr :name, :string, required: true
+  attr :label, :string, required: true
+  attr :value, :string, default: nil
+  attr :options, :list, required: true
+
+  defp filter_select(assigns) do
+    ~H"""
+    <select
+      :if={@options != [] or @value}
+      id={"inbox-filter-#{@name}"}
+      name={@name}
+      aria-label={@label |> String.split(":") |> hd()}
+      class={["select select-sm w-auto max-w-56", @value && "border-primary/60"]}
+    >
+      <option value="">{@label}</option>
+      <option :for={{label, value} <- @options} value={value} selected={value == @value}>
+        {label}
+      </option>
+    </select>
+    """
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -306,7 +484,7 @@ defmodule CashCadenceWeb.InboxLive do
         <div>
           <h1 class="text-3xl font-bold tracking-tight">Caixa de entrada</h1>
           <p class="text-sm text-base-content/60">
-            {@count} {if @count == 1, do: "item aguarda", else: "itens aguardam"} sua revisão
+            {@total} {if @total == 1, do: "item aguarda", else: "itens aguardam"} sua revisão
             <span :if={@batch}> · lote <span class="font-mono text-xs">{@batch.file_name}</span>
             <.link patch={~p"/entrada"} class="ml-1">ver todos</.link></span>
           </p>
@@ -317,7 +495,7 @@ defmodule CashCadenceWeb.InboxLive do
             class="size-4"
           /> Importar arquivo</.link>
           <button
-            :if={@confident > 0}
+            :if={@confident > 0 and @orphans == 0 and not @filtered?}
             type="button"
             phx-click="approve_all"
             class="btn btn-primary btn-sm"
@@ -356,18 +534,114 @@ defmodule CashCadenceWeb.InboxLive do
         </div>
       </details>
 
-      <div :if={length(@batches) > 1} class="flex flex-wrap items-center gap-2">
-        <span class="text-base-content/60 text-sm">Revisar um arquivo por vez:</span>
-        <.link
-          :for={entry <- @batches}
-          patch={~p"/entrada?#{%{"batch" => entry.id}}"}
-          class={["btn btn-xs", @batch && @batch.id == entry.id && "btn-primary"]}
-        >
-          <span class="max-w-52 truncate font-mono">{entry.file_name}</span>
-          <span class="badge badge-ghost badge-xs">{entry.count}</span>
-        </.link>
-        <.link :if={@batch} patch={~p"/entrada"} class="btn btn-ghost btn-xs">Todos</.link>
+      <div
+        :if={@orphans > 0}
+        id="inbox-orphans"
+        class="alert alert-warning alert-soft items-start text-sm"
+      >
+        <.icon name="hero-exclamation-triangle-micro" class="mt-0.5 size-4" />
+        <p>
+          <b>{count_of(@orphans, "item entrou", "itens entraram")} sem conta reconhecida.</b>
+          Assim o app não liga transferências entre as suas contas, e elas contam como gasto e
+          receita. Antes de aprovar, envie o mesmo arquivo de novo em <.link
+            navigate={~p"/importar"}
+            class="underline"
+          >Importar</.link>, escolhendo a conta: ele substitui o que está aqui.
+        </p>
       </div>
+
+      <section
+        :if={@total > 0 or @filtered? or @batch}
+        id="inbox-filters"
+        class="space-y-3 rounded-box border border-base-300 bg-base-100 p-3"
+      >
+        <nav class="flex flex-wrap gap-1.5" aria-label="Filtrar por confiança">
+          <.link
+            :for={{label, value} <- @groups}
+            id={"inbox-group-#{value || "all"}"}
+            patch={inbox_path(assigns, %{"confidence" => value})}
+            aria-current={@filter.group == value && "true"}
+            class={[
+              "btn btn-sm gap-2 transition-colors",
+              @filter.group == value && "btn-primary",
+              @filter.group != value && "btn-ghost border-base-300"
+            ]}
+          >
+            {label}
+            <span class="tabular text-xs opacity-70">{group_count(@group_counts, value)}</span>
+          </.link>
+        </nav>
+        <form
+          id="inbox-filter-form"
+          phx-change="filter"
+          phx-submit="filter"
+          class="flex flex-wrap items-center gap-2"
+        >
+          <label class="input input-sm w-full sm:w-60">
+            <.icon name="hero-magnifying-glass-micro" class="size-4 opacity-60" />
+            <input
+              type="search"
+              name="q"
+              value={@filter.search}
+              placeholder="Buscar nome ou valor"
+              aria-label="Buscar nome ou valor"
+              phx-debounce="300"
+            />
+          </label>
+          <.filter_select
+            name="category"
+            label="Categoria: todas"
+            value={@filter.category}
+            options={@facets.categories}
+          />
+          <.filter_select
+            name="kind"
+            label="Tipo: todos"
+            value={@filter.kind}
+            options={[{"Despesa", "expense"}, {"Receita", "income"}]}
+          />
+          <.filter_select
+            name="alert"
+            label="Avisos: tanto faz"
+            value={@filter.alert}
+            options={[{"Só sem aviso", "without"}, {"Só com aviso", "with"}]}
+          />
+          <.filter_select
+            name="account"
+            label="Conta: todas"
+            value={@filter.account}
+            options={@facets.accounts}
+          />
+          <.filter_select
+            name="month"
+            label="Mês: todos"
+            value={@filter.month}
+            options={@facets.months}
+          />
+          <.filter_select
+            name="batch"
+            label="Arquivo: todos"
+            value={@batch && Integer.to_string(@batch.id)}
+            options={Enum.map(@batches, &{"#{&1.file_name} (#{&1.count})", "#{&1.id}"})}
+          />
+          <.link
+            :if={@filtered? or @batch}
+            id="inbox-clear-filters"
+            patch={~p"/entrada"}
+            class="btn btn-ghost btn-sm text-base-content/70"
+          >
+            <.icon name="hero-x-mark-micro" class="size-4" /> Limpar filtros
+          </.link>
+        </form>
+        <p
+          :if={@filtered?}
+          id="inbox-filter-summary"
+          class="text-sm text-base-content/70"
+          aria-live="polite"
+        >
+          <b class="text-base-content">Mostrando {@count} de {@total}.</b> {group_hint(@filter.group)}
+        </p>
+      </section>
 
       <div
         :if={@count > 0}
@@ -391,7 +665,9 @@ defmodule CashCadenceWeb.InboxLive do
             class="checkbox checkbox-sm checkbox-primary"
             aria-label="Selecionar todos os itens"
           />
-          <span :if={@bulk.selected == 0} class="text-base-content/70">Selecionar todos</span>
+          <span :if={@bulk.selected == 0} class="text-base-content/70">
+            {if @filtered?, do: "Selecionar #{@count} da lista", else: "Selecionar todos"}
+          </span>
           <span :if={@bulk.selected > 0} id="inbox-selected-count" class="font-medium">
             {@bulk.selected} de {@count} {if @bulk.selected == 1,
               do: "selecionado",
@@ -416,7 +692,9 @@ defmodule CashCadenceWeb.InboxLive do
             class="btn btn-ghost btn-sm"
           >
             <.icon name="hero-x-mark-micro" class="size-4" />
-            {if @bulk.selected == 0, do: "Ignorar todos", else: "Ignorar #{@bulk.size}"}
+            {if @bulk.selected == 0 and not @filtered?,
+              do: "Ignorar todos",
+              else: "Ignorar #{@bulk.size}"}
           </button>
           <button
             id="inbox-bulk-approve"
@@ -427,7 +705,9 @@ defmodule CashCadenceWeb.InboxLive do
             class="btn btn-primary btn-sm"
           >
             <.icon name="hero-check-micro" class="size-4" />
-            {if @bulk.selected == 0, do: "Aprovar todos", else: "Aprovar #{@bulk.approvable}"}
+            {if @bulk.selected == 0 and not @filtered?,
+              do: "Aprovar todos",
+              else: "Aprovar #{@bulk.approvable}"}
           </button>
         </div>
       </div>
@@ -463,8 +743,11 @@ defmodule CashCadenceWeb.InboxLive do
 
       <div id="inbox" phx-update="stream" class="space-y-3">
         <div id="inbox-empty" class="hidden only:block">
-          <.empty_state icon="hero-inbox">
+          <.empty_state :if={@total == 0} icon="hero-inbox">
             Nada pendente. Importe um extrato em <.link navigate={~p"/importar"} class="underline">Importar</.link>.
+          </.empty_state>
+          <.empty_state :if={@total > 0} icon="hero-funnel">
+            Nenhum item com esses filtros. <.link patch={~p"/entrada"} class="underline">Ver todos</.link>.
           </.empty_state>
         </div>
         <article
@@ -596,16 +879,12 @@ defmodule CashCadenceWeb.InboxLive do
                   </b>
                 </span>
               </div>
-              <div :if={"settled" in item.flags} class="alert alert-info alert-soft py-2 text-sm">
-                <.icon name="hero-check-circle-micro" class="size-4" />
-                <span>
-                  Este pagamento de fatura já está no livro pelo extrato da conta. Ignorar deixa o
-                  livro mais enxuto; aprovar registra a contraparte no cartão, sem mexer em nenhum
-                  total.
-                </span>
-              </div>
+              <.invoice_hint hint={@invoice_hints[item.id]} id={"#{dom_id}-invoice"} />
               <div
-                :if={item.counterpart_transaction && "settled" not in item.flags}
+                :if={
+                  item.counterpart_transaction && "settled" not in item.flags &&
+                    is_nil(@invoice_hints[item.id])
+                }
                 class="alert alert-warning alert-soft py-2 text-sm"
               >
                 <.icon name="hero-arrow-path-micro" class="size-4" />
@@ -695,8 +974,10 @@ defmodule CashCadenceWeb.InboxLive do
                 }
                 class={[
                   "btn btn-sm",
-                  item.match_transaction && "btn-ghost",
-                  !item.match_transaction && "btn-primary"
+                  if(item.match_transaction || repeated_invoice?(@invoice_hints, item),
+                    do: "btn-ghost",
+                    else: "btn-primary"
+                  )
                 ]}
               >
                 <.icon name="hero-check-micro" class="size-4" /> {if item.match_transaction,
@@ -707,7 +988,10 @@ defmodule CashCadenceWeb.InboxLive do
                 type="button"
                 phx-click="ignore"
                 phx-value-id={item.id}
-                class="btn btn-ghost btn-sm"
+                class={[
+                  "btn btn-sm",
+                  if(repeated_invoice?(@invoice_hints, item), do: "btn-primary", else: "btn-ghost")
+                ]}
               >Ignorar</button>
             </div>
           </form>

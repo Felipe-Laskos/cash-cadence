@@ -62,7 +62,7 @@ defmodule CashCadenceWeb.ImportLive do
       socket
       |> assign(batches: Imports.list_batches(), inbox_count: Imports.count_pending())
       |> put_flash(
-        flash_kind(imported, rest),
+        flash_kind(imported, rest, warnings),
         summary(imported, rest, new_items, warnings, auto_approved)
       )
 
@@ -82,8 +82,9 @@ defmodule CashCadenceWeb.ImportLive do
   defp parse_account(nil), do: nil
   defp parse_account(id), do: String.to_integer(id)
 
-  defp flash_kind([], _rest), do: :error
-  defp flash_kind(_imported, _rest), do: :info
+  defp flash_kind([], _rest, _warnings), do: :error
+  defp flash_kind(_imported, [], 0), do: :info
+  defp flash_kind(_imported, _rest, _warnings), do: :warning
 
   defp summary(imported, rest, new_items, warnings, auto_approved) do
     parts =
@@ -95,7 +96,7 @@ defmodule CashCadenceWeb.ImportLive do
         warnings > 0 && "#{warnings} #{plural(warnings, "alerta", "alertas")} para conferir"
       ] ++ Enum.map(rest, &failure/1)
 
-    parts |> Enum.reject(&(&1 in [nil, false])) |> Enum.join(" · ")
+    parts |> Enum.reject(&(&1 in [nil, false])) |> Enum.join("\n")
   end
 
   defp failure({name, {:error, {:already_imported, _}}}), do: "#{name}: já tinha sido importado"

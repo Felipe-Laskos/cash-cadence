@@ -101,6 +101,7 @@ defmodule CashCadenceWeb.InboxLiveTest do
 
       assert html =~ "2 itens aprovados."
       assert html =~ "1 item ficou para você decidir"
+      assert has_element?(view, "#flash-warning")
       refute has_element?(view, "#item-#{tax.id}")
       refute has_element?(view, "#item-#{income.id}")
       assert has_element?(view, "#item-#{bakery.id} button", "Conciliar")
@@ -148,6 +149,178 @@ defmodule CashCadenceWeb.InboxLiveTest do
       assert html =~ batch.file_name
       refute has_element?(view, "button", "com alta confiança")
     end
+  end
+
+  describe "filters" do
+    setup do
+      food = category_fixture(%{name: "Comida"})
+      bank_account_fixture(%{name: "Nubank", bank: :nubank, kind: :checking})
+      {:ok, batch} = Imports.ingest_file(Path.join(@fixtures, "nubank_conta.ofx"))
+      [bakery, tax, income] = Imports.list_inbox()
+
+      confident =
+        tax
+        |> Ecto.Changeset.change(
+          confidence: :high,
+          suggested_category_id: food.id,
+          flags: []
+        )
+        |> CashCadence.Repo.update!()
+
+      %{batch: batch, bakery: bakery, confident: confident, income: income}
+    end
+
+    test "narrows the list by confidence and approves only what is on screen", %{
+      conn: conn,
+      bakery: bakery,
+      confident: confident,
+      income: income
+    } do
+      {:ok, view, _html} = live(conn, ~p"/entrada")
+      assert has_element?(view, "button", "Aprovar 1 com alta confiança")
+      assert has_element?(view, "#inbox-group-all", "3")
+      assert has_element?(view, "#inbox-group-high", "1")
+
+      view |> element("#inbox-group-high") |> render_click()
+      assert_patch(view, ~p"/entrada?confidence=high")
+      assert has_element?(view, "#item-#{confident.id}")
+      refute has_element?(view, "#item-#{bakery.id}")
+      assert has_element?(view, "#inbox-filter-summary", "Mostrando 1 de 3")
+      assert has_element?(view, "#inbox-bulk-approve", "Aprovar 1")
+
+      render_hook(view, "bulk_approve", %{"items" => %{}})
+      assert Imports.get_item!(confident.id).status == :approved
+      assert Imports.get_item!(bakery.id).status == :pending
+      assert Imports.get_item!(income.id).status == :pending
+      assert has_element?(view, "#inbox-empty", "Nenhum item com esses filtros")
+    end
+
+    test "combines the selects with the chosen confidence and clears everything", %{
+      conn: conn,
+      confident: confident,
+      income: income
+    } do
+      {:ok, view, _html} = live(conn, ~p"/entrada?confidence=high")
+
+      view |> form("#inbox-filter-form", %{kind: "income"}) |> render_change()
+      assert_patch(view, ~p"/entrada?confidence=high&kind=income")
+      refute has_element?(view, "#item-#{confident.id}")
+
+      view |> element("#inbox-group-all") |> render_click()
+      assert has_element?(view, "#item-#{income.id}")
+      refute has_element?(view, "#item-#{confident.id}")
+
+      view |> element("#inbox-clear-filters") |> render_click()
+      assert_patch(view, ~p"/entrada")
+      assert has_element?(view, "#item-#{confident.id}")
+      refute has_element?(view, "#inbox-filter-summary")
+    end
+
+    test "changing the filter drops the selection", %{conn: conn, income: income} do
+      {:ok, view, _html} = live(conn, ~p"/entrada")
+      view |> element("#item-#{income.id}-select") |> render_click()
+      assert has_element?(view, "#inbox-selected-count")
+
+      view |> element("#inbox-group-high") |> render_click()
+      refute has_element?(view, "#inbox-selected-count")
+    end
+
+    test "keeps the file filter along with the others", %{conn: conn, batch: batch} do
+      {:ok, view, _html} = live(conn, ~p"/entrada?batch=#{batch.id}")
+      view |> element("#inbox-group-high") |> render_click()
+      assert_patch(view, ~p"/entrada?batch=#{batch.id}&confidence=high")
+      refute has_element?(view, "#inbox-orphans")
+    end
+  end
+
+  describe "invoice payments" do
+    @describetag :pdftotext
+
+    setup do
+      bank_account_fixture(%{name: "Itaú conta", bank: :itau, kind: :checking})
+      bank_account_fixture(%{name: "Itaú cartão", bank: :itau, kind: :credit_card})
+      {:ok, card} = Imports.ingest_file(Path.join(@fixtures, "itau_fatura.pdf"))
+      %{mirror: find_transfer(card)}
+    end
+
+    defp find_transfer(batch) do
+      Enum.find(Imports.list_inbox(%{batch_id: batch.id}), &(&1.kind == :transfer))
+    end
+
+    defp import_outflow(date) do
+      {:ok, statement} = Imports.ingest_file(Path.join(@fixtures, "itau_extrato_colunas.pdf"))
+
+      statement
+      |> find_transfer()
+      |> Ecto.Changeset.change(date: date)
+      |> CashCadence.Repo.update!()
+    end
+
+    test "asks to wait while the account side is unknown", %{conn: conn, mirror: mirror} do
+      import_outflow(~D[2026-05-20])
+      {:ok, view, _html} = live(conn, ~p"/entrada")
+
+      assert has_element?(view, "#item-#{mirror.id}-invoice[data-hint='missing']")
+    end
+
+    test "says which side to approve and which one to ignore", %{conn: conn, mirror: mirror} do
+      outflow = import_outflow(~D[2026-05-06])
+      {:ok, view, _html} = live(conn, ~p"/entrada")
+
+      assert has_element?(
+               view,
+               "#item-#{outflow.id}-invoice[data-hint='outflow']",
+               "Provavelmente é para aprovar"
+             )
+
+      assert has_element?(
+               view,
+               "#item-#{mirror.id}-invoice[data-hint='waiting']",
+               "Provavelmente é para ignorar"
+             )
+
+      assert has_element?(view, "#item-#{mirror.id}-invoice b", "em 06/05 pela Itaú conta")
+
+      view |> form("#item-#{outflow.id}-form") |> render_submit()
+
+      assert has_element?(
+               view,
+               "#item-#{mirror.id}-invoice[data-hint='booked']",
+               "já está no livro"
+             )
+    end
+
+    test "approving in bulk leaves the card side behind", %{conn: conn, mirror: mirror} do
+      outflow = import_outflow(~D[2026-05-06])
+      {:ok, view, _html} = live(conn, ~p"/entrada?confidence=transfer")
+      assert has_element?(view, "#inbox-bulk-approve", "Aprovar 1")
+
+      render_hook(view, "bulk_approve", %{"items" => %{}})
+      assert Imports.get_item!(outflow.id).status == :approved
+      assert Imports.get_item!(mirror.id).status == :pending
+      assert has_element?(view, "#flash-warning", "pagamento de fatura repetido")
+    end
+
+    test "the warning filter isolates the card side", %{conn: conn, mirror: mirror} do
+      outflow = import_outflow(~D[2026-05-06])
+      {:ok, view, _html} = live(conn, ~p"/entrada?confidence=transfer&alert=with")
+
+      assert has_element?(view, "#item-#{mirror.id}")
+      refute has_element?(view, "#item-#{outflow.id}")
+      assert has_element?(view, "#inbox-bulk-ignore", "Ignorar 1")
+    end
+  end
+
+  test "warns about items whose account was not recognized", %{conn: conn} do
+    {:ok, _batch} = Imports.ingest_file(Path.join(@fixtures, "nubank_conta.ofx"))
+    {:ok, view, _html} = live(conn, ~p"/entrada")
+
+    assert has_element?(view, "#inbox-orphans", "3 itens entraram sem conta reconhecida")
+
+    [item | _] = Imports.list_inbox()
+    item |> Ecto.Changeset.change(confidence: :high, flags: []) |> CashCadence.Repo.update!()
+    {:ok, view, _html} = live(conn, ~p"/entrada")
+    refute has_element?(view, "button", "com alta confiança")
   end
 
   test "shows the batch warnings and the extracted text when filtering by batch", %{conn: conn} do

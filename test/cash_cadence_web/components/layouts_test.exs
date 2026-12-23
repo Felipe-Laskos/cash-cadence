@@ -15,11 +15,31 @@ defmodule CashCadenceWeb.LayoutsTest do
     |> LazyHTML.attribute("data-autohide")
   end
 
-  test "notices dismiss themselves after a few seconds" do
-    document = flash_group(%{"info" => "Salvo.", "error" => "Deu ruim."})
+  defp attribute(document, selector, name),
+    do: document |> LazyHTML.query(selector) |> LazyHTML.attribute(name)
+
+  test "simple notices leave quickly and important ones give time to read" do
+    document =
+      flash_group(%{"info" => "Salvo.", "warning" => "Confira.", "error" => "Deu ruim."})
 
     assert autohide(document, "flash-info") == ["5000"]
-    assert autohide(document, "flash-error") == ["8000"]
+    assert autohide(document, "flash-warning") == ["20000"]
+    assert autohide(document, "flash-error") == ["20000"]
+  end
+
+  test "important notices close only through their button" do
+    document =
+      flash_group(%{"info" => "Salvo.", "warning" => "Confira.", "error" => "Deu ruim."})
+
+    assert [_] = attribute(document, "#flash-info", "phx-click")
+    assert attribute(document, "#flash-warning", "phx-click") == []
+    assert attribute(document, "#flash-error", "phx-click") == []
+
+    for id <- ["flash-info", "flash-warning", "flash-error"] do
+      assert [dismiss] = attribute(document, "##{id}-close", "phx-click")
+      assert dismiss =~ "lv:clear-flash"
+      assert attribute(document, "##{id}", "data-dismiss") == [dismiss]
+    end
   end
 
   test "connection warnings stay until the connection is back" do

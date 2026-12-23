@@ -4,7 +4,7 @@ defmodule CashCadence.Imports do
   import Ecto.Query, warn: false
 
   alias CashCadence.{Budgets, Classifier, Settings}
-  alias CashCadence.Imports.{Batch, BrFormat, InboxItem, Normalizer, Sniffer}
+  alias CashCadence.Imports.{Batch, BrFormat, InboxItem, InvoicePayment, Normalizer, Sniffer}
   alias CashCadence.Ledger
   alias CashCadence.Ledger.{BankAccount, Transaction}
   alias CashCadence.Repo
@@ -756,8 +756,10 @@ defmodule CashCadence.Imports do
     end
   end
 
-  def needs_decision?(%InboxItem{} = item),
-    do: not is_nil(item.match_transaction_id) or "possible_duplicate" in item.flags
+  def needs_decision?(%InboxItem{} = item) do
+    not is_nil(item.match_transaction_id) or "possible_duplicate" in item.flags or
+      InvoicePayment.mirror?(item)
+  end
 
   def approve_items(ids, attrs_by_id \\ %{}) do
     ids

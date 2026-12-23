@@ -59,8 +59,8 @@ defmodule CashCadenceWeb.ImportLiveTest do
 
     [batch] = Imports.list_batches()
     assert path == ~p"/entrada?#{%{"batch" => batch.id}}"
-    assert flash["info"] =~ "7 itens novos"
-    assert flash["info"] =~ "1 alerta para conferir"
+    assert flash["warning"] =~ "7 itens novos"
+    assert flash["warning"] =~ "1 alerta para conferir"
 
     {:ok, view, html} = live(conn, ~p"/importar")
     assert html =~ "Itaú · PDF conta"
@@ -72,6 +72,20 @@ defmodule CashCadenceWeb.ImportLiveTest do
 
     view |> element("#batch-detail footer button", "Fechar") |> render_click()
     refute has_element?(view, "#batch-detail")
+  end
+
+  @tag :pdftotext
+  test "highlights the file that failed among the ones that were read", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/importar")
+    upload(view, "nubank_conta.ofx")
+    upload(view, "outro.pdf")
+    view |> form("#import-form", %{account_id: ""}) |> render_submit()
+    {_path, flash} = assert_redirect(view)
+
+    assert [summary, failure] = String.split(flash["warning"], "\n")
+    assert summary =~ "1 arquivo lido"
+    assert failure =~ "outro.pdf: PDF não reconhecido"
+    refute flash["info"]
   end
 
   test "explains PDFs it cannot read", %{conn: conn} do

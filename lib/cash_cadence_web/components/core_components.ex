@@ -49,7 +49,7 @@ defmodule CashCadenceWeb.CoreComponents do
   attr :id, :string, doc: "the optional id of flash container"
   attr :flash, :map, default: %{}, doc: "the map of flash messages to display"
   attr :title, :string, default: nil
-  attr :kind, :atom, values: [:info, :error], doc: "used for styling and flash lookup"
+  attr :kind, :atom, values: [:info, :warning, :error], doc: "used for styling and flash lookup"
 
   attr :autohide, :integer,
     default: nil,
@@ -60,33 +60,48 @@ defmodule CashCadenceWeb.CoreComponents do
   slot :inner_block, doc: "the optional inner block that renders the flash message"
 
   def flash(assigns) do
-    assigns = assign_new(assigns, :id, fn -> "flash-#{assigns.kind}" end)
+    assigns =
+      assigns
+      |> assign_new(:id, fn -> "flash-#{assigns.kind}" end)
+      |> assign(:important?, assigns.kind != :info)
+      |> then(&assign(&1, :dismiss, dismiss_flash(&1.kind, &1.id)))
 
     ~H"""
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
-      phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
+      phx-click={if(@important?, do: nil, else: @dismiss)}
       phx-hook=".AutoHide"
       data-autohide={@autohide}
+      data-dismiss={@dismiss}
       role="alert"
-      class="toast toast-top toast-end z-50"
       {@rest}
     >
       <div class={[
         "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
         @kind == :info && "alert-info",
+        @kind == :warning && "alert-warning",
         @kind == :error && "alert-error"
       ]}>
         <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
+        <.icon :if={@kind == :warning} name="hero-exclamation-triangle" class="size-5 shrink-0" />
         <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
+        <div class="max-h-[60dvh] min-w-0 flex-1 overflow-y-auto wrap-anywhere">
           <p :if={@title} class="font-semibold">{@title}</p>
-          <p>{msg}</p>
+          <p class={[is_binary(msg) && "whitespace-pre-line"]}>{msg}</p>
         </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label={gettext("close")}>
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+        <button
+          id={"#{@id}-close"}
+          type="button"
+          phx-click={@dismiss}
+          aria-label="Fechar notificação"
+          class={[
+            "-my-1 -mr-1 grid size-8 shrink-0 cursor-pointer place-items-center self-start rounded-md",
+            "transition hover:bg-black/15 focus-visible:outline-2 focus-visible:outline-current active:scale-95",
+            !@important? && "opacity-50 hover:opacity-100"
+          ]}
+        >
+          <.icon name="hero-x-mark" class="size-5" />
         </button>
       </div>
     </div>
@@ -123,7 +138,7 @@ defmodule CashCadenceWeb.CoreComponents do
         },
 
         dismiss() {
-          const command = this.el.getAttribute("phx-click")
+          const command = this.el.dataset.dismiss
           if (command) {
             this.js().exec(command)
           }
@@ -132,6 +147,9 @@ defmodule CashCadenceWeb.CoreComponents do
     </script>
     """
   end
+
+  defp dismiss_flash(kind, id),
+    do: "lv:clear-flash" |> JS.push(value: %{key: kind}) |> hide("##{id}")
 
   @doc """
   Renders a button with navigation support.
